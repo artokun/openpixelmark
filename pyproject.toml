@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openpixelmark"
+version = "0.1.0"
+description = "Local BP1 image and video watermarking and experimental recovery"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "GPL-3.0-only"
+license-files = ["LICENSE", "bp1/native/BLOOD-LICENSE"]
+dependencies = ["numpy>=1.24", "Pillow>=10", "reedsolo==1.7.0"]
+
+[project.urls]
+Homepage = "https://openpixelmark.com"
+Repository = "https://github.com/artokun/openpixelmark"
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[tool.setuptools]
+packages = ["bp1"]
+
+[tool.setuptools.package-data]
+bp1 = ["native/*.blood", "native/BLOOD-LICENSE", "native/SHA256SUMS", "native/*/pixelmark.*"]

@@ -1,0 +1,5 @@
+[project]
+name = "bp1-reader"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["numpy", "pillow", "reedsolo==1.7.0"]
