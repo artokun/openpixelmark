@@ -2,9 +2,13 @@
 
 The public Python SDK writes a BP1 record across decoded frames. An experimental reader and writer also tested a time-varying border. The border results below apply only to that prototype. The web checker and creator signer accept still images only.
 
+## Learned video experiment
+
+The [learned writer and reader](video-learned.md) recovered 32/32 core records on the third blind run. Growth stayed below 5% on 21/32 files. None cleared 46 dB after decoding. Visible patches remain. In a [separate test of pattern timing](video-learned.md#why-changing-pixels-changes-the-file-size), changing the pattern every frame cost more than holding it steady on 14 of 16 exports.
+
 ## Adaptive experiment
 
-The latest [adaptive video build](video-adaptive.md) recovered all 32 core records. Eight met the full numeric targets. All 52 overlapping half-second cuts decoded, and 13 also stayed above 46 dB and below 5% growth. Visible texture remains on both new scenes. These experiments are separate from the public SDK.
+The second [adaptive video build](video-adaptive.md) recovered all 32 core records. Eight met the full numeric targets. All 52 overlapping half-second cuts decoded, and 13 also stayed above 46 dB and below 5% growth. Visible texture remains on both new scenes. These experiments are separate from the public SDK.
 
 ## Twenty-frame experiment
 
