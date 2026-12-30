@@ -39,13 +39,13 @@ Check the decoded export. Compression, cuts, edge crops and color changes can de
 
 ## ComfyUI image watermarking and PNG signing
 
-Install [OpenPixelMark from Comfy Registry](https://registry.comfy.org/nodes/comfyui-openpixelmark) or use the [tested node release](https://github.com/artokun/ComfyUI-OpenPixelMark/releases/tag/v0.1.0). On stock ComfyUI, connect **Watermark Image** after your last edit and before **Save Image**. The [node guide](https://github.com/artokun/ComfyUI-OpenPixelMark#readme) covers optional creator signing, which requires authorization and upload permission. The pixel record itself is unsigned.
+Install [OpenPixelMark from Comfy Registry](https://registry.comfy.org/nodes/comfyui-openpixelmark) or use the [tested node release](https://github.com/artokun/ComfyUI-OpenPixelMark/releases/tag/v0.1.1). On stock ComfyUI, connect **Watermark Image** after your last edit and before **Save Image**. The [node guide](https://github.com/artokun/ComfyUI-OpenPixelMark#readme) covers optional creator signing, which requires authorization and upload permission. The pixel record itself is unsigned.
 
 The [VAE Decode proposal](https://github.com/Comfy-Org/ComfyUI/pull/18739) uses the registered package for default-on local marking. Both standard and tiled decoders can opt out. The [companion Settings proposal](https://github.com/Comfy-Org/ComfyUI_frontend/pull/26210) adds a global opt-out for UI submissions. These are upstream proposals. The released standalone nodes work without either change.
 
 ## Inspect the results
 
-The studies below tested the [earlier in-tree prototype](https://github.com/artokun/ComfyUI/tree/41d5e0cd340be59bf74b34f9b3b435ad48e8cdbb/comfy_extras/image_provenance). Its Save and Preview repair paths are outside the current proposal. The [marked sample and control](https://github.com/artokun/ComfyUI-OpenPixelMark/releases/tag/v0.1.0) are from the released node pack.
+The studies below tested the [earlier in-tree prototype](https://github.com/artokun/ComfyUI/tree/41d5e0cd340be59bf74b34f9b3b435ad48e8cdbb/comfy_extras/image_provenance). Its Save and Preview repair paths are outside the current proposal. The [marked sample and control](https://github.com/artokun/ComfyUI-OpenPixelMark/releases/tag/v0.1.1) are from the released node pack.
 
 - [VAE reconstruction and partial recovery](https://github.com/artokun/ComfyUI/tree/2bd40c059fe75d82de8141b978d2ce40aba65224/provenance-evidence/v4) reports 8/18 full records after an SD 1.5 round trip with embedding disabled and zero detections on 18 matched controls.
 - [Non-exhaustive still-image failures](https://github.com/artokun/ComfyUI/blob/2bd40c059fe75d82de8141b978d2ce40aba65224/provenance-evidence/v4/blind/DEFEATS.md) records 518/599 exact with recovery, 379/599 by default. The edits reuse a few scenes.
