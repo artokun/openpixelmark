@@ -60,6 +60,7 @@ The [VAE Decode proposal](https://github.com/Comfy-Org/ComfyUI/pull/18739) uses 
 | Test | Outcome | Scope |
 | --- | --- | --- |
 | [Public SDK video replay](benchmarks/video.md#public-sdk) | 0/6 exact at CRF 23, 6/6 at CRF 28, 0/24 alternating-frame subsets | One synthetic clip, six records. [Run it locally](benchmarks/video_sdk.py). |
+| [Adaptive video prototype](benchmarks/video-adaptive.md) | Latest blind run recovered 32/32 core records and all 52 half-second cuts. Only 8/32 core cases met all numeric targets. | Two one-second scenes. Visible patches remain. See [paired size and decoded quality](benchmarks/video-adaptive.csv). |
 | [20-frame video prototype](benchmarks/video-temporal.md) | 32/32 exact and 16/16 planned trims recovered. Only 1/32 core files also cleared both post-encode limits. | Two new scenes. All 52 overlapping half-second windows decoded after a second encode. Three cleared both limits. A visible patch remains. |
 | [Two-pair video prototype](benchmarks/video-pairs.md) | 32/32 exact in each of two blind rounds. 64/64 clear controls. | All eight first exports exceeded 46 dB before encoding and grew under 5%. Seven edits exceeded 5%. Trimming the first two frames lost all eight records. |
 | [Earlier experimental video border](benchmarks/video.md#experimental-border) | 30/32 exact on development clips. On two new scenes, 17/32 exact plus four content IDs. | The new scenes missed 46 dB. See the [per-file results](benchmarks/video-lab.csv) for frame drops, interpolation, crops and resizing. |

@@ -2,6 +2,10 @@
 
 The public Python SDK writes a BP1 record across decoded frames. An experimental reader and writer also tested a time-varying border. The border results below apply only to that prototype. The web checker and creator signer accept still images only.
 
+## Adaptive experiment
+
+The latest [adaptive video build](video-adaptive.md) recovered all 32 core records. Eight met the full numeric targets. All 52 overlapping half-second cuts decoded, and 13 also stayed above 46 dB and below 5% growth. Visible texture remains on both new scenes. These experiments are separate from the public SDK.
+
 ## Twenty-frame experiment
 
 The [20-frame prototype](video-temporal.md) recovered every record in 32 core cases and 16 planned trims. Only one core case also exceeded 46 dB after decoding and grew less than 5%. A visible patch remains. All [52 overlapping half-second windows](video-windows.csv) from two scenes decoded after re-encoding. Three met both quality and size limits.
