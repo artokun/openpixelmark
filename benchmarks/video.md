@@ -2,7 +2,11 @@
 
 The public Python SDK writes a BP1 record across decoded frames. An experimental reader and writer also tested a time-varying border. The border results below apply only to that prototype. The web checker and creator signer accept still images only.
 
-## Newer two-pair experiment
+## Twenty-frame experiment
+
+The [20-frame prototype](video-temporal.md) recovered every record in 32 core cases and 16 planned trims. Only one core case also exceeded 46 dB after decoding and grew less than 5%. A visible patch remains. All [52 overlapping half-second windows](video-windows.csv) from two scenes decoded after re-encoding. Three met both quality and size limits.
+
+## Two-pair experiment
 
 A [separate prototype](video-pairs.md) recovered all 32 records in each of two blind rounds. All eight initial exports exceeded 46 dB before encoding and grew less than 5%. Seven edited files grew more than 5%, and trimming the first two frames erased every result on the eight initial exports. The public SDK results below remain unchanged.
 
