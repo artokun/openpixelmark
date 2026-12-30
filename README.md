@@ -1,6 +1,8 @@
-# OpenPixelMark
+# OpenPixelMark · Image and video watermarking
 
-OpenPixelMark embeds a compact BP1 record in image pixels. You can write, read and test it locally without ComfyUI, a hosted account or a network call. The optional [online checker](https://openpixelmark.com/) reads still images.
+Write a compact provenance record into image pixels or share one record across video frames. The Python SDK runs offline. The [online checker](https://openpixelmark.com/) and [ComfyUI nodes](https://github.com/artokun/ComfyUI-OpenPixelMark) support still images. Video watermarking and [MP4 metadata](docs/mp4.md) are experimental local tools.
+
+[Try a still image](#try-it-locally) · [Mark video frames](#video-frames) · [Check the measurements](#inspect-the-results)
 
 **A readable record is an unsigned claim.** Anyone can write or copy one. A missing record is inconclusive. This release does not establish authorship, SynthID parity or regulatory compliance.
 
@@ -26,8 +28,9 @@ Use one record and the same frame count for the clip. The application supplies a
 ```python
 from bp1 import payload, watermark
 
-def mark_clip(frames):
-    record = payload.new_record("Example", "Studio", "1", "example/model", "created")
+record = payload.new_record("Example", "Studio", "1", "example/model", "created")
+
+def mark_clip(frames, record):
     return [watermark.embed(frame, record, frame_index=i, frame_count=len(frames))
             for i, frame in enumerate(frames)]
 
@@ -37,6 +40,15 @@ def read_clip(decoded_frames):
 
 Check the decoded export. Compression, cuts, edge crops and color changes can defeat recovery. Some images show fine texture. Some clips show chroma blocks or flicker and can grow in size. This code does not process audio.
 
+### MP4 and MOV metadata
+
+Use the [local MP4 utility](docs/mp4.md) to store a second copy of the same public record in a new file without re-encoding video or audio. It reuses reserved header space when available or appends 208 bytes. You can compare the result with a separately decoded pixel record. Metadata alone cannot prove a watermark survived. Remuxing can remove it.
+
+```sh
+python -m bp1.mp4 add input.mp4 output.mp4 record.json
+python -m bp1.mp4 read output.mp4
+```
+
 ## ComfyUI image watermarking and PNG signing
 
 Install [OpenPixelMark from Comfy Registry](https://registry.comfy.org/nodes/comfyui-openpixelmark) or use the [tested node release](https://github.com/artokun/ComfyUI-OpenPixelMark/releases/tag/v0.1.1). On stock ComfyUI, connect **Watermark Image** after your last edit and before **Save Image**. The [node guide](https://github.com/artokun/ComfyUI-OpenPixelMark#readme) covers optional creator signing, which requires authorization and upload permission. The pixel record itself is unsigned.
@@ -44,6 +56,16 @@ Install [OpenPixelMark from Comfy Registry](https://registry.comfy.org/nodes/com
 The [VAE Decode proposal](https://github.com/Comfy-Org/ComfyUI/pull/18739) uses the registered package for default-on local marking. Both standard and tiled decoders can opt out. The [companion Settings proposal](https://github.com/Comfy-Org/ComfyUI_frontend/pull/26210) adds a global opt-out for UI submissions. These are upstream proposals. The released standalone nodes work without either change.
 
 ## Inspect the results
+
+| Test | Outcome | Scope |
+| --- | --- | --- |
+| [Public SDK video replay](benchmarks/video.md#public-sdk) | 0/6 exact at CRF 23, 6/6 at CRF 28, 0/24 alternating-frame subsets | One synthetic clip, six records. [Run it locally](benchmarks/video_sdk.py). |
+| [Experimental video border](benchmarks/video.md#experimental-border) | 30/32 exact on development clips. On two new scenes, 17/32 exact plus four content IDs. | The new scenes missed 46 dB. See the [per-file results](benchmarks/video-lab.csv) for frame drops, interpolation, crops and resizing. |
+| [R6 image prototype](benchmarks/image-r6.md) | 44/44 masters passed six exports and two consecutive SD 1.5 VAE round trips on both RTX 4090 and 5090. Minimum 46.326 dB before reconstruction. | 14 scene families. Only 463/1,100 additional edits recovered the full record. All four crop conditions failed. |
+
+The two prototypes are research builds outside this SDK. The stronger results do not apply to the public codec, hosted checker or ComfyUI release.
+
+### Historical results
 
 The studies below tested the [earlier in-tree prototype](https://github.com/artokun/ComfyUI/tree/41d5e0cd340be59bf74b34f9b3b435ad48e8cdbb/comfy_extras/image_provenance). Its Save and Preview repair paths are outside the current proposal. The [marked sample and control](https://github.com/artokun/ComfyUI-OpenPixelMark/releases/tag/v0.1.1) are from the released node pack.
 
