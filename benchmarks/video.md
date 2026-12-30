@@ -2,6 +2,10 @@
 
 The public Python SDK writes a BP1 record across decoded frames. An experimental reader and writer also tested a time-varying border. The border results below apply only to that prototype. The web checker and creator signer accept still images only.
 
+## Blood video port
+
+The [native writer and reader](video-blood.md) replayed the encoder feedback experiment on an Apple M1 Max. Median writer time fell from 5.23 s to 1.23 s with the same output. Including the final MP4 export took 1.55 s in a separate run. This replay adds no new blind cases.
+
 ## Encoder feedback experiment
 
 The same [encoder-aware prototype](video-encoder.md) recovered 32/32 core records on each of two fresh sets. Of 64 files, 55 stayed under 5% growth and 14 exceeded 46 dB after decoding. All nine joint passes came from one scene with a visible patch. The [matched replay](video-encoder-replay.csv) shows the previous writer passed six of the same 64 cases. Both sets failed visual review.
