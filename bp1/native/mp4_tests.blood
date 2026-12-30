@@ -1,0 +1,41 @@
+namespace pixelmark
+
+test "MP4 scanning requests only bounded header prefixes" {
+    let state: [u64; 7] = [0; 7]
+    let size = 281474976710704u64
+    let ftyp = b"\x00\x00\x00\x10ftypisom"
+    assert mp4_step(ftyp[..8], size, mut state) == 12
+    assert state[0] == 0
+    assert mp4_step(ftyp, size, mut state) == 0
+    assert mp4_step(b"\x00\x00\x00\x10moov", size, mut state) == 0
+    assert mp4_step(b"\x00\x00\x00\x01mdat", size, mut state) == 16
+    assert mp4_step(b"\x00\x00\x00\x01mdat\x00\x01\x00\x00\x00\x00\x00\x10", size, mut state) == 0
+    assert state[0] == size
+    assert mp4_step(b"", size, mut state) == 0
+}
+
+test "MP4 oversized extended box cannot wrap the file offset" {
+    let state: [u64; 7] = [0; 7]
+    assert mp4_step(b"\x00\x00\x00\x10ftypiso2", 64, mut state) == 0
+    assert mp4_step(b"\x00\x00\x00\x01free\xff\xff\xff\xff\xff\xff\xff\xff", 64, mut state) == -3
+    assert state[0] == 16
+    assert state[1] == 1
+}
+
+test "MP4 front placement requires untouched space for both replacement headers" {
+    let state: [u64; 7] = [0; 7]
+    assert mp4_step(b"\x00\x00\x00\x10ftypiso6", 500, mut state) == 0
+    let free: [u8; 216] = [0; 216]
+    free[3] = 216
+    free[4] = 102
+    free[5] = 114
+    free[6] = 101
+    free[7] = 101
+    assert mp4_step(free[..8], 500, mut state) == 216
+    free[215] = 1
+    assert mp4_step(free, 500, mut state) == 0
+    assert state[5] == 0
+    free[215] = 0
+    assert mp4_step(free, 500, mut state) == 0
+    assert state[5] == 232 && state[6] == 8
+}

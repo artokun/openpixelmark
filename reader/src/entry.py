@@ -5,10 +5,10 @@ import numpy as np
 from PIL import Image, ImageOps
 from workers import WorkerEntrypoint, Response
 
-from bp1 import watermark
+from bp1 import _blood, watermark
 
 # This private Worker uses the portable NumPy backend on WebAssembly.
-watermark._library = lambda: None
+_blood.library = lambda: None
 
 
 def answer(value, status=200):

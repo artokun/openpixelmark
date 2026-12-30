@@ -1,10 +1,14 @@
 # OpenPixelMark · Image and video watermarking
 
-Write a compact provenance record into image pixels or share one record across video frames. The Python SDK runs offline. The [online checker](https://openpixelmark.com/) and [ComfyUI nodes](https://github.com/artokun/ComfyUI-OpenPixelMark) support still images. Video watermarking and [MP4 metadata](docs/mp4.md) are experimental local tools.
+Write a compact provenance record into image pixels or share one record across video frames. The Blood engine and Python SDK run offline. The [online checker](https://openpixelmark.com/) and [ComfyUI nodes](https://github.com/artokun/ComfyUI-OpenPixelMark) support still images. Video watermarking and [MP4 metadata](docs/mp4.md) are experimental local tools.
 
 [Try a still image](#try-it-locally) · [Mark video frames](#video-frames) · [Check the measurements](#inspect-the-results)
 
 **A readable record is an unsigned claim.** Anyone can write or copy one. A missing record is inconclusive. This release does not establish authorship, SynthID parity or regulatory compliance.
+
+## Blood SDK
+
+[Run a Blood example](docs/blood.md) or use the [native C interface](bp1/native/include/pixelmark.h). On the M1 Max and Core i9-13900KS, marking and reading a 1024 × 1024 image ran 1.31× faster than the previous SDK. [See raw timings and reproduce the test](benchmarks/sdk-timing.md).
 
 ## Try it locally
 
@@ -105,4 +109,4 @@ The repository includes [Blood source and rebuild instructions](BUILD.md), check
 
 The code is distributed under the [GNU GPL version 3](LICENSE) (GPL-3.0-only). Self-hosting and commercial use under the license have no audience threshold. Hosted plans and support are separate services. The public build has no private dependency.
 
-The four codec modules and the native directory come from the [BP1 proposal](https://github.com/artokun/ComfyUI/tree/41d5e0cd340be59bf74b34f9b3b435ad48e8cdbb/comfy_extras/image_provenance). On 2026-12-29 this distribution separated them from the ComfyUI graph adapter, adjusted the test imports, and added a standalone command line and a portable service example. Earlier grants and third-party terms remain in force. The Blood runtime carries its [MIT notice](bp1/native/BLOOD-LICENSE). Other installed dependencies retain their own licenses.
+The initial four codec modules and tile implementation came from the [BP1 proposal](https://github.com/artokun/ComfyUI/tree/41d5e0cd340be59bf74b34f9b3b435ad48e8cdbb/comfy_extras/image_provenance). On 2026-12-29 this distribution separated them from the ComfyUI graph adapter, adjusted the test imports, and added a standalone command line and a portable service example. Earlier grants and third-party terms remain in force. The Blood runtime carries its [MIT notice](bp1/native/BLOOD-LICENSE). Other installed dependencies retain their own licenses.

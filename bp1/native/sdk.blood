@@ -1,0 +1,165 @@
+namespace pixelmark
+
+// Body buffers hold the 140 bytes before CRC and error correction.
+// All image operations accept contiguous HWC uint8 RGB or RGBA.
+priv fn supported(pixels:[u8], w:u64, channels:u64) -> bool {
+    if !valid(pixels.len(),w,channels) { return false }
+    let h = pixels.len()/(w*channels)
+    h >= 320 && w >= 320 && h*w <= 64000000
+}
+
+priv fn profile(pixels:[u8], w:u64, channels:u64) -> i32 {
+    let stride = w*channels
+    let rows = pixels.len()/stride/8
+    let cols = w/8
+    let dy = (rows+63)/64
+    let dx = (cols+63)/64
+    let active = 0u64
+    let count = 0u64
+    for r in 0..((rows+dy-1)/dy) {
+        for c in 0..((cols+dx-1)/dx) {
+            let start = (r*dy*stride + c*dx*channels)*8
+            if textured(pixels,start,stride,channels,72) { active += 1 }
+            count += 1
+        }
+    }
+    if active*10 >= count*9 { 3060 } else { 2856 }
+}
+
+priv fn direct(pixels:[u8], w:u64, channels:u64, step:i32, texture:i32, mut raw:[u8]) -> i32 {
+    let grid: [i32;1600] = [0;1600]
+    let scores: [f64;1600] = [0.0;1600]
+    if read(pixels,w,channels,0,0,step,texture,mut grid) != 1 { return -1 }
+    for i in 0..1600u64 { scores[i] = grid[i].to_f64() }
+    unpack(scores,false,mut raw)
+}
+
+// Combine the twelve strongest complete copies. Discarding an earlier
+// copy on exact ties matches the host priority queue.
+priv fn tiles(pixels:[u8], w:u64, channels:u64, step:i32, mut raw:[u8]) -> i32 {
+    let side = 320u64
+    let stride = w*channels
+    let row = side*channels
+    let tile = Vec.zeroed_u8(side*row)
+    let grids = Vec.filled<f64>(12*1600,0.0)
+    let best: [i32;12] = [0;12]
+    let when: [u64;12] = [0;12]
+    let votes: [i32;1600] = [0;1600]
+    let values: [f64;1600] = [0.0;1600]
+    for r in 0..(pixels.len()/stride/side) {
+        for c in 0..(w/side) {
+            let at = (r*stride + c*channels)*side
+            for i in 0..side { tile.copy_from_slice(i*row,pixels,at+i*stride,row) }
+            if read(tile,side,channels,0,0,step,-1,mut votes) != 1 { return -1 }
+            for i in 0..1600u64 { values[i] = votes[i].to_f64() }
+            let quality = strength(values)
+            if quality < 68 { continue }
+            let worst = 0u64
+            for j in 1..12u64 {
+                if best[j] < best[worst] || (best[j] == best[worst] && when[j] < when[worst]) { worst = j }
+            }
+            if quality < best[worst] { continue }
+            best[worst] = quality
+            when[worst] = at
+            for i in 0..1600u64 { grids[worst*1600+i] = values[i] }
+        }
+    }
+    let total: [f64;1600] = [0.0;1600]
+    for i in 0..12u64 {
+        for j in 0..1600u64 { total[j] += best[i].to_f64()*grids[i*1600+j] }
+    }
+    unpack(total,true,mut raw)
+}
+
+priv const STEPS: [i32;5] = [2856,3060,1471,1471,1471]
+priv const TEXTURES: [i32;5] = [-1,-1,72,288,0]
+
+pub fn embed_image(mut pixels:[u8], w:u64, channels:u64, video:u64, frame:u64, count:u64, raw:[u8]) -> i32 {
+    if !supported(pixels,w,channels) || video > 1 { return -1 }
+    let bits: [u8;1600] = [0;1600]
+    if place(raw,mut bits) != 1 { return -1 }
+    let verify: [u8;140] = [0;140]
+    if video == 1 {
+        let result = embed_frame(mut pixels,w,channels,frame,count,bits,mut verify)
+        if result != 1 { return result }
+    } else {
+        let step = profile(pixels,w,channels)
+        if mark(mut pixels,w,channels,step,-1,bits) != 1 { return -1 }
+        if direct(pixels,w,channels,step,-1,mut verify) != 1 { return 0 }
+    }
+    for i in 0..140u64 { if verify[i] != raw[i] { return 0 } }
+    1
+}
+
+pub fn extract_image(pixels:[u8], w:u64, channels:u64, search:u64, views:u64, mut raw:[u8]) -> i32 {
+    if !supported(pixels,w,channels) || raw.len() != 140 || search > 1 || views > 1 { return -1 }
+    for i in 0..5u64 {
+        let rc = direct(pixels,w,channels,STEPS[i],TEXTURES[i],mut raw)
+        if rc != 0 { return rc }
+    }
+    let frame = video_still(pixels,w,channels,mut raw)
+    if frame != 0 { return frame }
+    if search == 1 {
+        for i in 0..5u64 {
+            let rc = crop(pixels,w,channels,STEPS[i],TEXTURES[i],views==1,mut raw)
+            if rc != 0 { return rc }
+        }
+    }
+    0
+}
+
+// Deskew resampling and I/O remain host operations. mode 0 = direct,
+// 1 = full grid alignment, 2 = tile consensus, 3 = reconstruction.
+pub fn recover_image(pixels:[u8], w:u64, channels:u64, mode:u64, step:i32, texture:i32, mut raw:[u8]) -> i32 {
+    if !supported(pixels,w,channels) || raw.len()!=140 { return -1 }
+    if mode == 0 { return direct(pixels,w,channels,step,texture,mut raw) }
+    if mode == 1 { return crop(pixels,w,channels,step,texture,true,mut raw) }
+    if mode == 2 { return tiles(pixels,w,channels,step,mut raw) }
+    if mode == 3 { return reconstruct(pixels,w,channels,mut raw) }
+    -1
+}
+
+pub fn deskew(gray:[u8],step:i32,mut scores:[f64],mut best:[f64]) -> i32 {
+    probe_step(gray,step,mut scores,mut best)
+}
+
+pub fn step_frame(p:[u8],w:u64,c:u64,recovery:u64,mut state:[f64],mut raw:[u8]) -> i32 {
+    if !supported(p,w,c) || recovery>1 || raw.len()!=140 { return -1 }
+    video_step(p,w,c,recovery==1,mut state,mut raw)
+}
+
+pub fn finish_video(recovery:u64,state:[f64],mut raw:[u8]) -> i32 {
+    if recovery>1 || raw.len()!=140 { return -1 }
+    video_finish(recovery==1,state,mut raw)
+}
+
+// Retry the original pixel grid before the host tries transformed inputs.
+// method = [kind, step, texture]. Ignore all outputs on a miss or error.
+pub fn retry(pixels:[u8], w:u64, channels:u64, mut method:[i32], mut raw:[u8]) -> i32 {
+    if !supported(pixels,w,channels) || pixels.len()/channels > 8000000
+        || raw.len()!=140 || method.len()!=3 { return -1 }
+    method[0] = 0
+    method[1] = 0
+    method[2] = 0
+    if w>=640 && pixels.len()/(w*channels)>=640 {
+        let rc = reconstruct(pixels,w,channels,mut raw)
+        if rc != 0 { method[0] = 1; return rc }
+    }
+    for i in 0..2u64 {
+        let rc = tiles(pixels,w,channels,STEPS[i],mut raw)
+        if rc != 0 { method[0] = 2; return rc }
+    }
+    // Rounded gains match the portable reader, including ties to even.
+    let steps: [i32;11] = [1471,1471,1103,1839,2206,2142,3570,3808,2295,3825,4080]
+    let textures: [i32;11] = [144,432,72,72,72,-1,-1,-1,-1,-1,-1]
+    for i in 0..11u64 {
+        let rc = direct(pixels,w,channels,steps[i],textures[i],mut raw)
+        if rc != 0 {
+            method[0] = 3
+            method[1] = steps[i]
+            method[2] = textures[i]
+            return rc
+        }
+    }
+    0
+}

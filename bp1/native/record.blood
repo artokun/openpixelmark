@@ -1,0 +1,104 @@
+namespace pixelmark
+
+// The first 128 cells reference fixed pilot locations. The rest carry one
+// systematic 184-byte record. Keep packet ordering independent of the carrier.
+pub fn strength(votes: [f64]) -> i32 {
+    let count = 0i32
+    for i in 0..128u64 {
+        let k = ORDER[i]
+        if votes[k] != 0.0 { count += if (votes[k] > 0.0) == (MASK[k] == 1) { 1 } else { -1 } }
+    }
+    count
+}
+
+priv fn place(raw:[u8], mut bits:[u8]) -> i32 {
+    let packet: [u8;184] = [0;184]
+    if bits.len() != 1600 || bpwire.encode(raw,mut packet) != 1 { return -1 }
+    for i in 0..1600u64 { bits[i] = MASK[i] }
+    for i in 0..1472u64 {
+        let k = ORDER[i+128]
+        bits[k] = bits[k] ^ ((packet[i/8].to_u64() >> (7-i%8)) & 1).to_u8()
+    }
+    1
+}
+
+priv fn unmask(votes:[f64], mut packet:[u8]) {
+    for i in 0..184u64 {
+        let value = 0u8
+        for b in 0..8u64 {
+            let k = ORDER[128+8*i+b]
+            let bit = if votes[k] > 0.0 { 1u8 } else { 0u8 }
+            value = value*2 + (MASK[k] ^ bit)
+        }
+        packet[i] = value
+    }
+}
+
+// Retain only the least confident entries. Stable sorting preserves the
+// canonical byte or bit position for equal strengths.
+priv fn least(scores:[f64], mut indices:[u64]) {
+    for i in 0..scores.len() {
+        let j = std.num.min(i,indices.len())
+        while j > 0 && scores[indices[j-1]] > scores[i] {
+            if j < indices.len() { indices[j] = indices[j-1] }
+            j -= 1
+        }
+        if j < indices.len() { indices[j] = i }
+    }
+}
+
+priv const BUDGETS: [u64;12] = [2,4,6,8,10,12,16,20,24,28,32,36]
+pub fn unpack(votes:[f64], recovery:bool, mut raw:[u8]) -> i32 {
+    if votes.len() != 1600 || raw.len() != 140 { return -1 }
+    let wrong = 0u64
+    for i in 0..128u64 {
+        let k = ORDER[i]
+        if (votes[k] > 0.0) != (MASK[k] == 1) { wrong += 1 }
+    }
+    if wrong > 30 { return 0 }
+    let packet: [u8;184] = [0;184]
+    unmask(votes,mut packet)
+    if bpwire.decode(packet,packet[..0],mut raw) == 1 { return 1 }
+    let confidence: [f64;184] = [0.0;184]
+    for i in 0..184u64 {
+        let x = votes[ORDER[128+i*8]].abs()
+        for b in 1..8u64 { x = std.num.min(x,votes[ORDER[128+i*8+b]].abs()) }
+        confidence[i] = x
+    }
+    let ranked: [u64;36] = [0;36]
+    let bad: [u8;36] = [0;36]
+    least(confidence,mut ranked)
+    for i in 0..36u64 { bad[i] = ranked[i].to_u8() }
+    let next: [u8;140] = [0;140]
+    let hit = false
+    for count in BUDGETS {
+        if !recovery && count%12 != 0 { continue }
+        if bpwire.decode(packet,bad[..count],mut next) == 1 {
+            for i in 0..140u64 {
+                if hit && raw[i] != next[i] { return 0 }
+                raw[i] = next[i]
+            }
+            if !recovery { return 1 }
+            hit = true
+        }
+    }
+    if hit { 1 } else { 0 }
+}
+
+pub fn soft(votes:[f64], weight:[f64], mut raw:[u8]) -> i32 {
+    if votes.len() != 1600 || weight.len() != 1600 || raw.len() != 140 { return -1 }
+    let packet: [u8;184] = [0;184]
+    let confidence: [f64;1472] = [0.0;1472]
+    let weakest: [u64;288] = [0;288]
+    unmask(votes,mut packet)
+    for pass in 0..2u64 {
+        for i in 0..1472u64 {
+            let k = ORDER[128+i]
+            let scale = if pass == 0 { 1.0f64 } else { weight[k].sqrt() }
+            confidence[i] = votes[k].abs()*scale
+        }
+        least(confidence,mut weakest)
+        if bpwire.soft(packet,weakest,mut raw) == 1 { return 1 }
+    }
+    0
+}

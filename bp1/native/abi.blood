@@ -1,0 +1,64 @@
+namespace pixelmark
+
+// Retain both public tile exports for existing integrations.
+@export("mark_tile_v2")
+pub fn abi_mark(mut pixels:[u8],width:u64,channels:u64,step:i32,texture:i32,bits:[u8]) -> i32 {
+    mark(mut pixels,width,channels,step,texture,bits)
+}
+
+@export("read_tile_v2")
+pub fn abi_read(pixels:[u8],width:u64,channels:u64,dx:u64,dy:u64,step:i32,texture:i32,mut votes:[i32]) -> i32 {
+    read(pixels,width,channels,dx,dy,step,texture,mut votes)
+}
+
+@export("bp1_encode")
+pub fn abi_encode(raw:[u8],mut packet:[u8]) -> i32 { bpwire.encode(raw,mut packet) }
+@export("bp1_decode")
+pub fn abi_decode(packet:[u8],bad:[u8],mut raw:[u8]) -> i32 { bpwire.decode(packet,bad,mut raw) }
+@export("bp1_soft")
+pub fn abi_soft(packet:[u8],bad:[u64],mut raw:[u8]) -> i32 { bpwire.soft(packet,bad,mut raw) }
+@export("bp1_unpack")
+pub fn abi_unpack(votes:[f64],recovery:u64,mut raw:[u8]) -> i32 {
+    if recovery > 1 { return -1 }
+    unpack(votes,recovery==1,mut raw)
+}
+
+@export("bp1_embed")
+pub fn abi_embed_image(mut pixels:[u8], w:u64, channels:u64, video:u64, frame:u64, count:u64, raw:[u8]) -> i32 {
+    embed_image(mut pixels, w, channels, video, frame, count, raw)
+}
+
+@export("bp1_extract")
+pub fn abi_extract_image(pixels:[u8], w:u64, channels:u64, search:u64, views:u64, mut raw:[u8]) -> i32 {
+    extract_image(pixels, w, channels, search, views, mut raw)
+}
+
+@export("bp1_recover")
+pub fn abi_recover_image(pixels:[u8], w:u64, channels:u64, mode:u64, step:i32, texture:i32, mut raw:[u8]) -> i32 {
+    recover_image(pixels, w, channels, mode, step, texture, mut raw)
+}
+
+@export("bp1_probe")
+pub fn abi_deskew(gray:[u8],step:i32,mut scores:[f64],mut best:[f64]) -> i32 {
+    deskew(gray, step, mut scores, mut best)
+}
+
+@export("bp1_video_step")
+pub fn abi_step_frame(p:[u8],w:u64,c:u64,recovery:u64,mut state:[f64],mut raw:[u8]) -> i32 {
+    step_frame(p, w, c, recovery, mut state, mut raw)
+}
+
+@export("bp1_video_finish")
+pub fn abi_finish_video(recovery:u64,state:[f64],mut raw:[u8]) -> i32 {
+    finish_video(recovery, state, mut raw)
+}
+
+@export("opm_mp4_step")
+pub fn abi_mp4_step(prefix: [u8], size: u64, mut state: [u64]) -> i32 {
+    mp4_step(prefix, size, mut state)
+}
+
+@export("bp1_retry")
+pub fn abi_retry(pixels:[u8], w:u64, channels:u64, mut method:[i32], mut raw:[u8]) -> i32 {
+    retry(pixels,w,channels,mut method,mut raw)
+}

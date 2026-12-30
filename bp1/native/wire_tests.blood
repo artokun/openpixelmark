@@ -1,0 +1,64 @@
+namespace bpwire
+
+priv fn fixture(mut raw: [u8]) {
+    let header: [u8; 32] = [
+        66, 80, 49, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 0,
+        128, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 65, 66, 49, 67
+    ]
+    for j in 0..32u64 { raw[j] = header[j] }
+}
+
+test "BP1 fixed CRC and 40 parity bytes match the public SDK" {
+    let expected: [u8; 44] = [
+        90, 70, 179, 219, 64, 185, 209, 122, 63, 99, 121, 98, 246, 122, 123, 255,
+        248, 23, 251, 146, 204, 200, 222, 109, 91, 75, 142, 166, 48, 61, 204, 252,
+        50, 79, 42, 57, 54, 44, 28, 161, 177, 158, 39, 14
+    ]
+    let raw: [u8; 140] = [0; 140]
+    fixture(mut raw)
+    let packet: [u8; 184] = [0; 184]
+    assert encode(raw, mut packet) == 1
+    for i in 0..140u64 { assert packet[i] == raw[i] }
+    for i in 0..44u64 { assert packet[140+i] == expected[i] }
+}
+
+test "BP1 accepts 12 byte erasures and 14 other errors but rejects a fifteenth" {
+    let raw: [u8; 140] = [0; 140]
+    fixture(mut raw)
+    let recovered: [u8; 140] = [0; 140]
+    let packet: [u8; 184] = [0; 184]
+    assert encode(raw, mut packet) == 1
+    let erasures: [u8; 12] = [0; 12]
+    for i in 0..26u64 {
+        let pos = 7*i
+        packet[pos] = packet[pos] ^ 137
+        if i < 12 { erasures[i] = pos.to_u8() }
+    }
+    assert decode(packet, erasures, mut recovered) == 1
+    for i in 0..140u64 { assert recovered[i] == raw[i] }
+    packet[183] = packet[183] ^ 89
+    assert decode(packet, erasures, mut recovered) == 0
+    erasures[0] = erasures[1]
+    assert decode(packet, erasures, mut recovered) == -1
+}
+
+test "BP1 soft recovery permits two extra bits and requires independent erasures" {
+    let raw: [u8; 140] = [0; 140]
+    fixture(mut raw)
+    let recovered: [u8; 140] = [0; 140]
+    let packet: [u8; 184] = [0; 184]
+    assert encode(raw, mut packet) == 1
+    let weak: [u64; 288] = [0; 288]
+    for i in 0..288u64 {
+        weak[i] = (i*47) % 1472
+        if i % 2 == 0 { flip(mut packet, weak[i]) }
+    }
+    flip(mut packet, (288*47) % 1472)
+    flip(mut packet, (289*47) % 1472)
+    assert soft(packet, weak, mut recovered) == 1
+    for i in 0..140u64 { assert recovered[i] == raw[i] }
+    flip(mut packet, (290*47) % 1472)
+    assert soft(packet, weak, mut recovered) == 0
+    weak[0] = weak[1]
+    assert soft(packet, weak, mut recovered) == 0
+}

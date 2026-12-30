@@ -79,7 +79,6 @@ priv fn valid(size: u64, width: u64, channels: u64) -> bool {
         && size / (width * channels) <= 65536
 }
 
-@export("mark_tile_v2")
 pub fn mark(mut pixels: [u8], width: u64, channels: u64, step: i32, texture: i32, bits: [u8]) -> i32 {
     if step < 1024 || step > 4096 || texture < -1 { return -1 }
     let diagonal = texture == -1
@@ -115,7 +114,6 @@ pub fn mark(mut pixels: [u8], width: u64, channels: u64, step: i32, texture: i32
     1
 }
 
-@export("read_tile_v2")
 pub fn read(pixels: [u8], width: u64, channels: u64, dx: u64, dy: u64, step: i32, texture: i32, mut votes: [i32]) -> i32 {
     if step < 1024 || step > 4096 || texture < -1 { return -1 }
     let diagonal = texture == -1

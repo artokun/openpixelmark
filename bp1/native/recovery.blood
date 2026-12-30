@@ -1,0 +1,388 @@
+namespace pixelmark
+
+// Public pilot cells are dispersed over a periodic 40x40 lattice. The first
+// 127 contributions fit in a signed byte, including zeros. Add the last one
+// in i32 only where the candidate can meet the minimum correlation of 67.
+@derive(Copy)
+priv struct SyncHit {
+    strength: i32
+    x: u64
+    y: u64
+    row: u64
+    col: u64
+    view: u64
+}
+
+priv fn no_sync() -> SyncHit {
+    SyncHit { strength: 66, x: 0, y: 0, row: 0, col: 0, view: 0 }
+}
+
+priv fn sync_reverse(view: u64) -> bool { (view%2 == 1) != (view >= 4) }
+
+priv fn sync_cell(index: u64, view: u64) -> u64 {
+    let r = index/40
+    let c = index%40
+    if view >= 4 { c = 39-c }
+    for i in 0..(view%4) {
+        let next = 39-c
+        c = r
+        r = next
+    }
+    r*40+c
+}
+
+// The last 16-lane batch in a row consumes eight padding columns.
+priv fn sync_bank(views: u64, mut offsets: [u64]) {
+    for v in 0..views {
+        let flip = sync_reverse(v)
+        for p in 0..128u64 {
+            let index = ORDER[p]
+            let cell = sync_cell(index,v)
+            let base: u64 = if (MASK[index] == 1) != flip { 0 } else { 6952 }
+            offsets[v*128+p] = base + (cell/40)*88 + cell%40
+        }
+    }
+}
+
+priv fn sync_peak(votes: [i32], x: u64, y: u64, views: u64, offsets: [u64], mut hit: SyncHit) {
+    let plane: [i8; 13904] = [0; 13904]
+    for r in 0..40u64 {
+        for c in 0..40u64 {
+            let value = votes[r*40+c]
+            let sign: i8 = if value>0 { 1 } else if value<0 { -1 } else { 0 }
+            let at = r*88+c
+            plane[at] = sign
+            plane[at+40] = sign
+            plane[6952+at] = -sign
+            plane[6952+at+40] = -sign
+        }
+        for i in 0..8u64 {
+            let a = r*88+i
+            plane[a+80] = plane[a]
+            plane[6952+a+80] = plane[6952+a]
+        }
+        if r<39 {
+            for c in 0..88u64 {
+                let a = r*88+c
+                plane[a+3520] = plane[a]
+                plane[6952+a+3520] = plane[6952+a]
+            }
+        }
+    }
+    for v in 0..views {
+        let start = v*128
+        for r in 0..40u64 {
+            if hit.strength==128 { return }
+            let a = std.simd.i8x16.splat(0)
+            let b = a
+            let c = a
+            for p in start..(start+127) {
+                let j = offsets[p]+r*88
+                a = std.simd.i8x16.wrapping_add(a,std.simd.i8x16.load_slice(plane,j))
+                b = std.simd.i8x16.wrapping_add(b,std.simd.i8x16.load_slice(plane,j+16))
+                c = std.simd.i8x16.wrapping_add(c,std.simd.i8x16.load_slice(plane,j+32))
+            }
+            let high = std.simd.i8x16.max(a,std.simd.i8x16.max(b,c))
+            if !std.simd.boolx16.any(high >= std.simd.i8x16.splat(hit.strength.to_i8())) { continue }
+            let partial: [i8; 48] = [0; 48]
+            std.simd.i8x16.store_slice(a,mut partial,0)
+            std.simd.i8x16.store_slice(b,mut partial,16)
+            std.simd.i8x16.store_slice(c,mut partial,32)
+            let j = offsets[start+127]+r*88
+            for col in 0..40u64 {
+                let strength = partial[col].to_i32()+plane[j+col].to_i32()
+                if strength>hit.strength {
+                    hit = SyncHit { strength: strength, x: x, y: y, row: r, col: col, view: v }
+                }
+            }
+        }
+    }
+}
+
+priv fn align_sync(votes: [i32], hit: SyncHit, mut scores: [f64]) {
+    let sign: f64 = if sync_reverse(hit.view) { -1.0 } else { 1.0 }
+    for i in 0..1600u64 {
+        let p = sync_cell(i,hit.view)
+        let idx = ((p/40+hit.row)%40)*40+(p%40+hit.col)%40
+        scores[i] = sign*votes[idx].to_f64()
+    }
+}
+
+priv fn sync_rank(a: SyncHit,b: SyncHit) -> bool {
+    if a.strength != b.strength { return a.strength>b.strength }
+    if a.x != b.x { return a.x>b.x }
+    a.y>b.y
+}
+
+// Compute all 64 grid origins in a single pass over a bounded source patch.
+// The paired 8-row rings let each vertical filter read a contiguous range.
+// Green variation includes only the seven differences inside the block.
+priv fn grid_votes(pixels:[u8], w:u64, channels:u64, step:i32, texture:i32, mut grid:[i32]) {
+    let stride = w*channels
+    let h = pixels.len()/stride
+    let pw = if w>640 { 640 } else { w }
+    let ph = if h>640 { 640 } else { h }
+    let luma: [i32;640] = [0;640]
+    let green: [i32;640] = [0;640]
+    let horizontal: [i32;10240] = [0;10240]
+    let edge: [i32;10240] = [0;10240]
+    for y in 0..ph {
+        let line = y*stride
+        for x in 0..pw {
+            let p = line+x*channels
+            luma[x] = (77*pixels[p].to_i32()+150*pixels[p+1].to_i32()+29*pixels[p+2].to_i32()+128)/256
+            if texture>0 && y>0 {
+                green[x] = (pixels[p+1].to_i32()-pixels[p-stride+1].to_i32()).abs()
+            }
+        }
+        let head = (y%8)*640
+        let amount = 0i32
+        if texture>0 { for x in 0..7u64 { amount += green[x] } }
+        for x in 0..(pw-7) {
+            let a = head+x
+            let value = if texture == -1 {
+                7*(luma[x]-luma[x+7])+6*(luma[x+1]-luma[x+6])+
+                4*(luma[x+2]-luma[x+5])+luma[x+3]-luma[x+4]
+            } else {
+                12*(luma[x]+luma[x+7]-luma[x+3]-luma[x+4])+
+                5*(luma[x+1]+luma[x+6]-luma[x+2]-luma[x+5])
+            }
+            horizontal[a] = value
+            horizontal[a+5120] = value
+            if texture>0 {
+                amount += green[x+7]
+                edge[a] = amount
+                edge[a+5120] = amount
+                amount -= green[x]
+            }
+        }
+        if y<7 { continue }
+        let start = y-7
+        let row = (start%8)*640
+        let base = (start%8)*12800+((start/8)%40)*40
+        for x in 0..(pw-7) {
+            let j = row+x
+            let g = base+(x%8)*1600+(x/8)%40
+            if texture>0 && edge[j+640]+edge[j+1280]+edge[j+1920]+edge[j+2560]+
+                            edge[j+3200]+edge[j+3840]+edge[j+4480] < texture {
+                let blue = pixels[(start+3)*stride+(x+3)*channels+2]
+                grid[g] += if blue%2==1 { 16 } else { -16 }
+                continue
+            }
+            let value = if texture == -1 {
+                7*(horizontal[j]-horizontal[j+4480])+6*(horizontal[j+640]-horizontal[j+3840])+
+                4*(horizontal[j+1280]-horizontal[j+3200])+horizontal[j+1920]-horizontal[j+2560]+step/2
+            } else {
+                horizontal[j]+horizontal[j+640]+horizontal[j+1280]+horizontal[j+1920]+
+                horizontal[j+2560]+horizontal[j+3200]+horizontal[j+3840]+horizontal[j+4480]
+            }
+            grid[g] += residual(value,step).abs()-step/2
+        }
+    }
+}
+
+pub fn crop(pixels: [u8], w: u64, channels: u64, step: i32, texture: i32,
+            orientations: bool, mut raw: [u8]) -> i32 {
+    if !valid(pixels.len(),w,channels) || raw.len()!=140 || pixels.len()/channels>64000000 ||
+       step<1024 || step>4096 || texture < -1 { return -1 }
+    let h = pixels.len() / (w*channels)
+    if w<320 || h<320 { return 0 }
+    let storage = std.buf.filled<i32>(64*1600,0)
+    let grid = std.buf.view_of_mut(mut storage)
+    grid_votes(pixels,w,channels,step,texture,mut grid)
+    let views: u64 = if orientations && texture == -1 { 8 } else { 1 }
+    let bank: [u64; 1024] = [0; 1024]
+    sync_bank(views,mut bank)
+    let candidates = [no_sync(); 8]
+    let votes: [i32; 1600] = [0; 1600]
+    for y in 0..8u64 {
+        for x in 0..8u64 {
+            let start = (y*8+x)*1600
+            let hit = no_sync()
+            sync_peak(grid[start..(start+1600)],x,y,views,bank,mut hit)
+            if hit.strength<67 { continue }
+            for p in 0..8u64 {
+                if sync_rank(hit,candidates[p]) {
+                    let old = candidates[p]
+                    candidates[p] = hit
+                    hit = old
+                }
+            }
+        }
+    }
+    let scores: [f64; 1600] = [0.0; 1600]
+    for hit in candidates {
+        if hit.strength<67 { break }
+        if read(pixels,w,channels,hit.x,hit.y,step,texture,mut votes)!=1 { return -1 }
+        align_sync(votes,hit,mut scores)
+        let status = unpack(scores,orientations,mut raw)
+        if status != 0 { return status }
+    }
+    0
+}
+
+// A 327x327 center patch contains every possible 8x8 origin exactly once
+// per pilot cell. The separable diagonal basis fits i16 after the first pass.
+priv fn probe_horizontal(gray: [u8], mut temp: [i16]) {
+    for y in 0..327u64 {
+        for x in 0..320u64 {
+            let i = y*327+x
+            let a = gray[i].to_i32()-gray[i+7].to_i32()
+            let b = gray[i+1].to_i32()-gray[i+6].to_i32()
+            let c = gray[i+2].to_i32()-gray[i+5].to_i32()
+            let d = gray[i+3].to_i32()-gray[i+4].to_i32()
+            temp[y*320+x] = (7*a+6*b+4*c+d).to_i16()
+        }
+    }
+}
+
+priv fn phase_votes(temp:[i16], x:u64, y:u64, step:i32, mut votes:[i32]) {
+    for r in 0..40u64 {
+        let base = (8*r+y)*320+x
+        for c in 0..40u64 {
+            let i = base+8*c
+            let a = temp[i].to_i32()-temp[i+2240].to_i32()
+            let b = temp[i+320].to_i32()-temp[i+1920].to_i32()
+            let d = temp[i+640].to_i32()-temp[i+1600].to_i32()
+            let e = temp[i+960].to_i32()-temp[i+1280].to_i32()
+            votes[r*40+c] = residual(7*a+6*b+4*d+e+step/2,step).abs()-step/2
+        }
+    }
+}
+
+priv fn probe_range(gray:[u8], first:i32, second:i32, mut scores:[f64], mut best:[f64]) -> i32 {
+    if gray.len()!=106929 || scores.len()!=1600 || best.len()!=2 ||
+       (first!=2856 && first!=3060) { return -1 }
+    let temp = std.buf.filled<i16>(104640,0)
+    let cols = std.buf.view_of_mut(mut temp)
+    probe_horizontal(gray,mut cols)
+    let bank: [u64; 128] = [0;128]
+    sync_bank(1,mut bank)
+    let hit = no_sync()
+    let votes: [i32;1600] = [0;1600]
+    let winner = 0i32
+    for step in [first,second] {
+        if step==0 { break }
+        let before = hit.strength
+        for y in 0..8u64 {
+            for x in 0..8u64 {
+                phase_votes(cols,x,y,step,mut votes)
+                sync_peak(votes,x,y,1,bank,mut hit)
+                if hit.strength==128 { break }
+            }
+            if hit.strength==128 { break }
+        }
+        if hit.strength>before { winner = step }
+        if hit.strength==128 { break }
+    }
+    if winner==0 {
+        best[0]=0.0
+        best[1]=0.0
+        return 0
+    }
+    phase_votes(cols,hit.x,hit.y,winner,mut votes)
+    align_sync(votes,hit,mut scores)
+    best[0]=hit.strength.to_f64()
+    best[1]=winner.to_f64()
+    1
+}
+
+pub fn probe_step(gray:[u8],step:i32,mut scores:[f64],mut best:[f64])->i32 {
+    probe_range(gray,step,0,mut scores,mut best)
+}
+
+pub fn probe(gray:[u8],mut scores:[f64],mut best:[f64])->i32 {
+    probe_range(gray,2856,3060,mut scores,mut best)
+}
+
+// NumPy's 8x8 noncontiguous block reduction computes each row as a binary
+// tree of f32 sums, then adds the eight row totals in source order.
+@inline(always)
+priv fn row_total(v:[f32],i:u64)->f32 {
+    ((v[i]+v[i+1])+(v[i+2]+v[i+3]))+((v[i+4]+v[i+5])+(v[i+6]+v[i+7]))
+}
+
+priv fn reconstruction_votes(pixels:[u8], w:u64, channels:u64, mut scores:[f64], mut weight:[f64])->i32 {
+    if !valid(pixels.len(),w,channels) || scores.len()!=1600 || weight.len()!=1600 ||
+        pixels.len()/channels>8000000 { return -1 }
+    let stride = w*channels
+    let h = pixels.len()/stride
+    let measured: [f64;1600] = [0.0;1600]
+    for i in 0..1600u64 { weight[i] = 0.0 }
+    let a: f32 = 0.299
+    let b: f32 = 0.587
+    let c: f32 = 0.114
+    let luma: [f32;64] = [0.0;64]
+    for row in 0..(h/8) {
+        for col in 0..(w/8) {
+            let mean: f32 = 0.0
+            let project_sum: f64 = 0.0
+            for r in 0..8u64 {
+                let base = (row*8+r)*stride+col*8*channels
+                for k in 0..8u64 {
+                    let i = base+k*channels
+                    let value = pixels[i].to_f32()*a+pixels[i+1].to_f32()*b+pixels[i+2].to_f32()*c
+                    luma[r*8+k] = value
+                    project_sum += value.to_f64()*(DIAGONAL[r]*DIAGONAL[k]).to_f64()
+                }
+                mean += row_total(luma,r*8)
+            }
+            mean = mean/64.0
+            let sum: f32 = 0.0
+            for r in 0..8u64 {
+                for k in 0..8u64 {
+                    let i = r*8+k
+                    let d = luma[i]-mean
+                    luma[i] = d*d
+                }
+                sum += row_total(luma,r*8)
+            }
+            let v = sum/256.0
+            let cubed = (v.to_f64()*v.to_f64()*v.to_f64()).to_f32()
+            let confidence = 1.0/(1.0+cubed)
+            let p = (row%40)*40+col%40
+            measured[p] += (project_sum/204.0)*confidence.to_f64()
+            weight[p] += confidence.to_f64()
+        }
+    }
+    let norm: f64 = 0.0
+    for i in 0..1600u64 {
+        measured[i] = measured[i]/(if weight[i]>0.25 { weight[i] } else { 0.25 })
+        norm += measured[i].abs()
+    }
+    norm = norm/1600.0
+    if norm<0.25 { norm=0.25 }
+    for i in 0..1600u64 {
+        measured[i] = measured[i]/norm
+        scores[i] = measured[i]
+    }
+    let signs: [f64;1600] = [0.0;1600]
+    for iteration in 0..5u64 {
+        for i in 0..1600u64 { signs[i] = std.num.clamp(2.0*scores[i],-1.0,1.0) }
+        for r in 0..40u64 {
+            for k in 0..40u64 {
+                let i = r*40+k
+                let vertical = 0.24*signs[(i+1560)%1600]+0.16*signs[(i+40)%1600]
+                let horizontal = 0.24*signs[r*40+(k+39)%40]+0.16*signs[r*40+(k+1)%40]
+                scores[i] = (measured[i]+vertical)+horizontal
+            }
+        }
+    }
+    1
+}
+
+pub fn reconstruct(pixels:[u8],w:u64,channels:u64,mut raw:[u8])->i32 {
+    if raw.len()!=140 { return -1 }
+    let scores: [f64;1600] = [0.0;1600]
+    let weight: [f64;1600] = [0.0;1600]
+    if reconstruction_votes(pixels,w,channels,mut scores,mut weight)!=1 { return -1 }
+    let agree = 0u64
+    for i in 0..128u64 {
+        let j = ORDER[i]
+        if scores[j]!=0.0 && (scores[j]>0.0)==(MASK[j]==1) { agree+=1 }
+    }
+    if agree<98 { return 0 }
+    let status = unpack(scores,true,mut raw)
+    if status!=0 { return status }
+    soft(scores,weight,mut raw)
+}

@@ -1,0 +1,74 @@
+namespace pixelmark
+
+priv fn video_case(model: u8, mut bits: [u8]) {
+    let raw: [u8; 140] = [0; 140]
+    raw[0]=66; raw[1]=80; raw[2]=49
+    raw[14]=64; raw[16]=128
+    for i in 24..28u64 { raw[i]=1 }
+    raw[28]=80; raw[29]=83; raw[30]=49; raw[31]=model
+    assert place(raw,mut bits)==1
+}
+
+test "stream state distinguishes conflicts from partial recovery" {
+    let pixels = Vec.filled<u8>(320*320*4,128)
+    let verify: [u8;140] = [0;140]
+    let bits: [u8; 1600] = [0; 1600]
+    let state = Vec.filled<f64>(9607,0.0)
+    let raw: [u8; 140] = [0; 140]
+    assert video_finish(false,state,mut raw)==0
+    video_case(65,mut bits)
+    assert embed_frame(mut pixels,320,4,0,11,bits,mut verify)==1
+    for i in 0..102400u64 { assert pixels[i*4+3]==128 }
+    assert video_still(pixels,320,4,mut raw)==1 && raw[31]==65
+    assert video_step(pixels,320,4,false,mut state,mut raw)==1
+    assert video_finish(false,state,mut raw)==1 && raw[31]==65
+    video_case(66,mut bits)
+    assert embed_frame(mut pixels,320,4,1,11,bits,mut verify)==1
+    assert video_step(pixels,320,4,false,mut state,mut raw)==0
+    assert video_finish(false,state,mut raw)==0
+    for b in raw { assert b==0 }
+}
+
+test "short clips retain an independent chroma anchor on frame one" {
+    let pixels = Vec.filled<u8>(320*320*3,128)
+    let state = Vec.filled<f64>(999649,0.0)
+    let raw: [u8; 140] = [0; 140]
+    let verify: [u8;140] = [0;140]
+    let bits: [u8; 1600] = [0; 1600]
+    video_case(65,mut bits)
+    assert embed_frame(mut pixels,320,3,1,5,bits,mut verify)==1
+    for i in 0..102400u64 { pixels[i*3+2]=128 }
+    assert video_step(pixels,320,3,true,mut state,mut raw)==1
+    assert video_finish(true,state,mut raw)==1 && raw[31]==65
+}
+
+test "heap retains the most recent twelve equal-strength rows" {
+    let state = Vec.filled<f64>(20826,0.0)
+    let row: [f64; 1600] = [0.0;1600]
+    for i in 0..50u64 {
+        row[0]=i.to_f64()
+        assert video_keep(mut state,1601,72,row)
+    }
+    assert state[1601]==12.0
+    for i in 0..12u64 {
+        let pos=1602+i*1602
+        assert state[pos+2]>=38.0 && state[pos+2]<=49.0
+        assert state[pos+1]==state[pos+2]-37.0
+    }
+}
+
+test "invalid video buffers and malformed heap counts are rejected" {
+    let pixels = Vec.filled<u8>(320*320*3,128)
+    let state = Vec.filled<f64>(999649,0.0)
+    let raw: [u8;140] = [0;140]
+    let verify: [u8;140] = [0;140]
+    let bits: [u8;1600] = [0;1600]
+    bits[1599]=2
+    assert embed_frame(mut pixels,320,3,0,4,bits,mut verify)==-1
+    for v in pixels { assert v==128 }
+    assert video_step(pixels,320,3,false,mut state,mut raw)==-1
+    assert video_finish(false,state,mut raw)==-1
+    state[1]=1.0
+    state[1602]=13.0
+    assert video_finish(true,state,mut raw)==-1
+}

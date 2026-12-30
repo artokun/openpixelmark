@@ -11,7 +11,7 @@ from struct import Struct
 from tempfile import NamedTemporaryFile
 from uuid import UUID
 
-from . import payload
+from . import _blood, _mp4_layout, payload
 
 # Project-private user type. This is neither a registered standard nor a proof of identity.
 USER_TYPE = UUID("52e07825-5a56-448c-a9dc-75891385c0f4").bytes
@@ -33,6 +33,9 @@ def _layout(f):
     info = os.fstat(f.fileno())
     if not stat.S_ISREG(info.st_mode):
         raise ValueError("Expected a regular MP4/MOV file")
+    lib = _blood.library()
+    if lib is not None:
+        return _mp4_layout.scan(lib, f, info.st_size, payload)
     record = slot = None
     at = count = movies = media = 0
     while at < info.st_size:

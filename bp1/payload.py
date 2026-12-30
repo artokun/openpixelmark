@@ -1,11 +1,15 @@
 """Compact, public pixel record. Error correction is not authentication."""
 
+import ctypes as ct
 import unicodedata
 from datetime import datetime, timezone
 from functools import lru_cache
+from operator import index
 from struct import Struct
 from uuid import UUID, uuid4
 from zlib import crc32
+
+from . import _blood
 
 try:
     from reedsolo import ReedSolomonError, RSCodec
@@ -72,23 +76,74 @@ def new_record(
     return record
 
 
-def encode(record: dict) -> bytes:
+def _body(record: dict) -> bytes:
     validate(record)
     fields = [record[k].encode() for k in _FIELDS]
     flags = int(record["action"] == "altered") | (record["assistive"] << 1)
     timestamp = int(datetime.fromisoformat(record["timestamp"].replace("Z", "+00:00")).timestamp())
     header = _HEADER.pack(_MAGIC, flags, timestamp, UUID(record["uid"]).bytes, *map(len, fields))
-    block = (header + b"".join(fields)).ljust(_DATA_SIZE - 4, b"\0")
+    return (header + b"".join(fields)).ljust(_DATA_SIZE - 4, b"\0")
+
+
+def encode(record: dict) -> bytes:
+    block = _body(record)
+    lib = _blood.library()
+    if lib is not None:
+        packet = (ct.c_uint8 * 184)()
+        if not _blood.call(lib, lib.bp1_encode, block, len(block), packet, len(packet)):
+            raise ValueError("Invalid BP1 record")
+        return bytes(packet)
     return bytes(_ECC.encode(block + crc32(block).to_bytes(4, "big")))
 
 
-def decode(packet: bytes, *, erasures: list[int] | None = None) -> dict | None:
-    if len(packet) != 184:
+def _positions(values, count, limit):
+    # Normalize array scalars as indices, never as packed bytes or buffer sizes.
+    try:
+        if len(values) > count:
+            return None
+        result = [index(i) for i in values]
+    except (ValueError, TypeError, OverflowError):
         return None
+    if len(result) > count or len(result) != len(set(result)) or any(i < 0 or i >= limit for i in result):
+        return None
+    return result
+
+
+def _packet_bytes(packet):
+    # Validate byte length even for typed buffers whose len() counts elements.
+    try:
+        view = memoryview(packet)
+        if view.nbytes == 184 and view.itemsize == 1:
+            return view.tobytes()
+    except (ValueError, TypeError):
+        pass
+    return None
+
+
+def decode(packet: bytes, *, erasures: list[int] | None = None) -> dict | None:
+    packet = _packet_bytes(packet)
+    if packet is None:
+        return None
+    erasures = _positions(() if erasures is None else erasures, 40, 184)
+    if erasures is None:
+        return None
+    lib = _blood.library()
+    if lib is not None:
+        bad = bytes(erasures)
+        return _from_body(_blood.body(lib, lib.bp1_decode, packet, len(packet), bad, len(bad)))
     try:
         data = bytes(_ECC.decode(packet, erase_pos=erasures)[0])
         if crc32(data[:-4]) != int.from_bytes(data[-4:], "big"):
             return None
+        return _from_body(data[:-4])
+    except (ReedSolomonError, ValueError, IndexError, ZeroDivisionError):
+        return None
+
+
+def _from_body(data):
+    if data is None or len(data) != 140:
+        return None
+    try:
         magic, flags, seconds, uid, *lengths = _HEADER.unpack_from(data)
         if magic != _MAGIC or flags > 3 or sum(lengths) > 111:
             return None
@@ -102,7 +157,7 @@ def decode(packet: bytes, *, erasures: list[int] | None = None) -> dict | None:
         for key, length in zip(_FIELDS, lengths):
             record[key] = data[at : at + length].decode("utf-8")
             at += length
-        if any(data[at:-4]):
+        if any(data[at:]):
             return None
         validate(record)
         return record
@@ -121,8 +176,14 @@ def _parity_columns():
 
 def decode_soft(packet: bytes, weakest: list[int]) -> dict | None:
     """Correct scattered bit losses using existing parity, without guessing fields."""
-    if len(packet) != 184 or len(weakest) != 288:
+    packet = _packet_bytes(packet)
+    weakest = _positions(weakest, 288, 1472)
+    if packet is None or weakest is None or len(weakest) != 288:
         return None
+    lib = _blood.library()
+    if lib is not None:
+        bad = (ct.c_uint64 * 288)(*weakest)
+        return _from_body(_blood.body(lib, lib.bp1_soft, packet, len(packet), bad, 288))
     columns = _parity_columns()
     basis = {}
 

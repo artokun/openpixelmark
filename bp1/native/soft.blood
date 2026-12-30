@@ -1,0 +1,181 @@
+namespace bpwire
+
+// Scattered erasures use the existing 320 RS parity bits. A reduced row
+// holds five words of parity and a five-word mask over the 288 erasures.
+// Rows use most-significant-bit first order, as do BP1 packet bits.
+priv fn pack_parity(mut row: [u64], rest: [u8]) {
+    for i in 0..5u64 {
+        let value = 0u64
+        for j in 0..8u64 { value = (value << 8) | rest[8*i+j].to_u64() }
+        row[i] = value
+    }
+}
+
+// Build one column per bit without encoding 1152 copies of the packet.
+// Moving an impulse one byte earlier applies one extra zero step to the
+// remainder. The last 320 columns are the parity bits themselves.
+priv fn make_columns(mut columns: [u64], g: [u8], exp: [u8], log: [u8]) {
+    for bit in 0..8u64 {
+        let rest: [u8; 40] = [0; 40]
+        advance(mut rest, (128u64 >> bit).to_u8(), g, exp, log)
+        for i in 0..144u64 {
+            let offset = (8*(143-i) + bit)*5
+            for j in 0..5u64 {
+                let word = 0u64
+                for k in 0..8u64 {
+                    word = (word << 8) | rest[j*8+k].to_u64()
+                }
+                columns[offset+j] = word
+            }
+            advance(mut rest, 0, g, exp, log)
+        }
+    }
+    for i in 0..320u64 {
+        columns[5*(1152+i)+i/64] = 1u64 << (63-i%64)
+    }
+}
+
+priv fn reduce(mut row: [u64], basis: [u64]) {
+    for i in 0..5u64 {
+        let residual = 0u64
+        while row[i] != 0 {
+            let lead = row[i].leading_zeros()
+            let offset = (i*64 + lead)*10
+            if basis[offset+i] == 0 {
+                let bit = 1u64 << (63-lead)
+                residual = residual | bit
+                row[i] = row[i] ^ bit
+            } else {
+                for j in i..10u64 { row[j] = row[j] ^ basis[offset+j] }
+            }
+        }
+        row[i] = residual
+    }
+}
+
+priv fn insert_column(mut basis: [u64], mut row: [u64]) -> bool {
+    reduce(mut row, basis)
+    for i in 0..5u64 {
+        if row[i] != 0 {
+            let pivot = i*64 + row[i].leading_zeros()
+            for j in 0..10u64 { basis[pivot*10+j] = row[j] }
+            return true
+        }
+    }
+    false
+}
+
+// Independent erasures leave exactly 32 unoccupied parity positions.
+priv fn key(row: [u64], free: [u64]) -> u64 {
+    let result = 0u64
+    for pos in free {
+        result = (result << 1) | ((row[pos/64] >> (63-pos%64)) & 1)
+    }
+    result
+}
+
+priv fn reduced_column(pos: u64, columns: [u64], basis: [u64], mut row: [u64]) {
+    for i in 0..5u64 {
+        row[i] = columns[pos*5+i]
+        row[5+i] = 0
+    }
+    reduce(mut row, basis)
+}
+
+// The all-zero key denotes no extra bit. Reject duplicate keys or multiple
+// solutions. Even a valid CRC cannot rescue an ambiguous choice of positions.
+priv fn locate_extra(target: u64, columns: [u64], basis: [u64], free: [u64],
+                      erased: [u8], mut extra: [u64]) -> bool {
+    let seen: [u64; 1472] = [4294967296; 1472]
+    let row: [u64; 10] = [0; 10]
+    let found = false
+    for pos in 0..1472u64 {
+        if erased[pos] == 1 { continue }
+        reduced_column(pos, columns, basis, mut row)
+        let value = key(row, free)
+        if value == 0 { return false }
+        let other = value ^ target
+        if other == 0 {
+            if found { return false }
+            found = true
+            extra[0] = pos
+            extra[1] = 1472
+        }
+        for j in 0..pos {
+            if seen[j] == value { return false }
+            if seen[j] == other {
+                if found { return false }
+                found = true
+                extra[0] = pos
+                extra[1] = j
+            }
+        }
+        seen[pos] = value
+    }
+    found
+}
+
+priv fn flip(mut data: [u8], pos: u64) {
+    let i = pos / 8
+    data[i] = data[i] ^ (128u64 >> (pos%8)).to_u8()
+}
+
+// weakest lists 288 packet bit offsets in descending order of uncertainty.
+// A dependency among these positions is a miss. No fields are guessed.
+pub fn soft(packet: [u8], weakest: [u64], mut raw: [u8]) -> i32 {
+    if packet.len() != 184 || weakest.len() != 288 || raw.len() != 140 { return -1 }
+    let erased: [u8; 1472] = [0; 1472]
+    for pos in weakest {
+        if pos >= 1472 { return -1 }
+        if erased[pos] == 1 { return 0 }
+        erased[pos] = 1
+    }
+    let exp: [u8; 510] = [0; 510]
+    let log: [u8; 256] = [0; 256]
+    field(mut exp, mut log)
+    let g: [u8; 41] = [0; 41]
+    generator(mut g, exp, log)
+    let columns = Vec.filled<u64>(7360, 0)
+    make_columns(mut columns, g, exp, log)
+    let basis = Vec.filled<u64>(3200, 0)
+    for i in 0..288u64 {
+        let row: [u64; 10] = [0; 10]
+        for j in 0..5u64 { row[j] = columns[weakest[i]*5+j] }
+        row[5+i/64] = 1u64 << (63-i%64)
+        if !insert_column(mut basis, mut row) { return 0 }
+    }
+    let free: [u64; 32] = [0; 32]
+    let available = 0u64
+    for i in 0..320u64 {
+        if basis[i*10 + i/64] == 0 {
+            if available == 32 { return 0 }
+            free[available] = i
+            available += 1
+        }
+    }
+    if available != 32 { return 0 }
+    let rest: [u8; 40] = [0; 40]
+    parity(packet, mut rest, g, exp, log)
+    for j in 0..40u64 { rest[j] = rest[j] ^ packet[144+j] }
+    let correction: [u64; 10] = [0; 10]
+    pack_parity(mut correction, rest)
+    reduce(mut correction, basis)
+    let target = key(correction, free)
+    let word: [u8; 184] = [0; 184]
+    for i in 0..184u64 { word[i] = packet[i] }
+    if target != 0 {
+        let extra: [u64; 2] = [1472; 2]
+        if !locate_extra(target, columns, basis, free, erased, mut extra) { return 0 }
+        for pos in extra {
+            if pos == 1472 { continue }
+            let row: [u64; 10] = [0; 10]
+            reduced_column(pos, columns, basis, mut row)
+            for j in 5..10u64 { correction[j] = correction[j] ^ row[j] }
+            flip(mut word, pos)
+        }
+    }
+    for i in 0..288u64 {
+        if ((correction[5+i/64] >> (63-i%64)) & 1) == 1 { flip(mut word, weakest[i]) }
+    }
+    decode(word, packet[..0], mut raw)
+}

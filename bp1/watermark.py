@@ -1,17 +1,14 @@
 """Native grid modulation with deterministic bit placement and crop synchronization."""
 
-import ctypes as ct
-import platform
-import sys
+from operator import index
 from functools import lru_cache
 from heapq import heappush, heappushpop
-from hashlib import sha256, shake_256
-from pathlib import Path
+from hashlib import shake_256
 
 import numpy as np
 from PIL import Image, ImageFilter
 
-from . import chroma, payload, portable
+from . import _blood, chroma, payload, portable
 
 _STILL_PROFILES = (portable.SOFT, portable.DETAIL, portable.STILL, portable.GRAIN, portable.LEGACY)
 SIDE = 40
@@ -27,34 +24,14 @@ _PILOT[_ORDER[:128]] = _MASK[_ORDER[:128]].astype(float) * 2 - 1
 _PILOT_FFT = np.fft.rfft2(_PILOT.reshape(SIDE, SIDE)).conj()
 
 
-@lru_cache(maxsize=1)
 def _library():
-    machine = platform.machine().lower()
-    arch = "x86_64" if machine == "amd64" else machine
-    system = "windows" if sys.platform == "win32" else sys.platform
-    ext = {"darwin": ".dylib", "linux": ".so", "windows": ".dll"}.get(system)
-    root = Path(__file__).parent / "native"
-    target = f"{system}-{arch}/pixelmark{ext}"
-    hashes = {name: digest for digest, name in (line.split() for line in (root / "SHA256SUMS").read_text().splitlines())}
-    if target not in hashes:
-        return None
-    path = root / target
-    if not path.is_file() or sha256(path.read_bytes()).hexdigest() != hashes[target]:
-        raise RuntimeError(f"Missing or mismatched image provenance binary: {path}")
-    try:
-        lib = ct.CDLL(str(path))
-    except OSError as exc:
-        raise RuntimeError(
-            f"Cannot load image provenance library {path}: {exc}"
-        ) from exc
-    buf = [ct.c_void_p, ct.c_size_t]
-    profile = [ct.c_int32, ct.c_int32]
-    lib.mark_tile_v2.argtypes = buf + [ct.c_uint64] * 2 + profile + buf
-    lib.read_tile_v2.argtypes = buf + [ct.c_uint64] * 4 + profile + buf
-    lib.blood_last_trap_code.argtypes = []
-    for fn in [lib.mark_tile_v2, lib.read_tile_v2, lib.blood_last_trap_code]:
-        fn.restype = ct.c_int32
-    return lib
+    return _blood.library()
+
+
+def _recover_native(pixels, mode, profile):
+    lib = _library()
+    pixels = np.ascontiguousarray(pixels)
+    return payload._from_body(_blood.body(lib, lib.bp1_recover, *_blood.image(pixels), mode, *profile))
 
 
 def _call(fn, pixels, buffer, *offset):
@@ -101,7 +78,24 @@ def embed(pixels: np.ndarray, record: dict, *, frame_index=None, frame_count=Non
     _check(pixels)
     if min(pixels.shape[:2]) < MIN_SIZE:
         raise ValueError(f"Watermark requires both dimensions to be at least {MIN_SIZE} pixels")
+    video = frame_index is not None
+    if video:
+        frame_index = index(frame_index)
+        if frame_count is not None:
+            frame_count = index(frame_count)
+            if not 0 < frame_count < 2**63:
+                raise ValueError("Invalid frame count")
+        if not 0 <= frame_index < 2**63:
+            raise ValueError("Invalid frame index")
     result = pixels.copy(order="C")
+    lib = _library()
+    if lib is not None:
+        raw = payload._body(record)
+        frame = frame_index if video else 0
+        count = frame_count if video and frame_count is not None else 0
+        if not _blood.call(lib, lib.bp1_embed, *_blood.image(result), int(video), frame, count, raw, len(raw)):
+            raise RuntimeError("Pixel disclosure could not be verified after embedding")
+        return result
     bits = _bits(record)
     profile = portable.still_profile(result) if frame_index is None else portable.SPARSE
     shift = None
@@ -119,11 +113,7 @@ def embed(pixels: np.ndarray, record: dict, *, frame_index=None, frame_count=Non
             chroma.mark(result, np.roll(bits.reshape(SIDE, SIDE), _PHASES[anchor % SIDE], axis=(0, 1)))
         shift = _PHASES[frame_index % SIDE]
         bits = np.roll(bits.reshape(SIDE, SIDE), shift, axis=(0, 1)).ravel()
-    lib = _library()
-    if lib is None:
-        portable.mark(result, bits, profile)
-    else:
-        _call(lib.mark_tile_v2, result, bits, *profile)
+    portable.mark(result, bits, profile)
     scores = _votes(result, profile=profile)
     if shift is not None:
         scores = np.roll(scores, (-shift[0], -shift[1]), axis=(0, 1))
@@ -142,6 +132,10 @@ def _votes(pixels, x=0, y=0, profile=portable.STILL):
 
 
 def _unpack(votes, *, recovery=False):
+    lib = _library()
+    if lib is not None:
+        scores = np.require(votes, dtype=np.float64, requirements=["A", "C"])
+        return payload._from_body(_blood.body(lib, lib.bp1_unpack, *_blood.data(scores), int(recovery)))
     encoded = (votes.ravel() > 0).astype(np.uint8) ^ _MASK
     if np.count_nonzero(encoded[_ORDER[:128]]) > 30:
         return None
@@ -152,7 +146,7 @@ def _unpack(votes, *, recovery=False):
     # With a matching pilot and damaged data, tell Reed-Solomon which bytes
     # have the least certain bits. Each erasure costs one parity byte.
     strength = np.abs(votes.ravel()[_ORDER[128:]]).reshape(-1, 8).min(axis=1)
-    weakest = np.argsort(strength).tolist()
+    weakest = np.argsort(strength, kind="stable").tolist()
     counts = (2, 4, 6, 8, 10, 12, 16, 20, 24, 28, 32, 36) if recovery else (12, 24, 36)
     candidate = None
     for n in counts:
@@ -184,6 +178,8 @@ def _consensus(heap):
 
 
 def _recover_tiles(pixels, profile):
+    if _library() is not None:
+        return _recover_native(pixels, 2, profile)
     # A local edit can overwhelm an otherwise readable mark. Compare
     # complete copies on the original grid after ordinary pooling fails.
     height, width = pixels.shape[:2]
@@ -236,6 +232,23 @@ def _frame_votes(frame, try_recovery):
 
 def extract_video(frames, *, try_recovery=False):
     """Combine temporal evidence for one clip, rejecting conflicting readable records."""
+    lib = _library()
+    if lib is not None:
+        # One running sum per carrier and orientation. Recovery keeps up to
+        # twelve independent candidates per stream regardless of clip length.
+        state = np.zeros(1 + (48 * 20826 if try_recovery else 6 * 1601), dtype=np.float64)
+        raw = np.zeros(140, dtype=np.uint8)
+        args = (int(try_recovery), *_blood.data(state), *_blood.data(raw))
+        for frame in frames:
+            _check(frame)
+            if min(frame.shape[:2]) < MIN_SIZE:
+                continue
+            frame = np.ascontiguousarray(frame)
+            if not _blood.call(lib, lib.bp1_video_step, *_blood.image(frame), *args):
+                return None
+        if _blood.call(lib, lib.bp1_video_finish, *args):
+            return payload._from_body(raw.tobytes())
+        return None
     totals = {}
     strongest = {}
     candidate = None
@@ -270,6 +283,10 @@ def extract(pixels: np.ndarray, *, search_crop: bool = True, orientations: bool 
     if min(pixels.shape[:2]) < MIN_SIZE:
         return None
     pixels = np.ascontiguousarray(pixels)
+    lib = _library()
+    if lib is not None:
+        return payload._from_body(_blood.body(lib, lib.bp1_extract, *_blood.image(pixels),
+                                             int(search_crop), int(orientations)))
     # Crops and edits can change scene statistics. Check both diagonal
     # amplitudes and retain the original horizontal profiles for old files.
     for profile in _STILL_PROFILES:
@@ -290,6 +307,8 @@ def extract(pixels: np.ndarray, *, search_crop: bool = True, orientations: bool 
 
 
 def _crop(pixels, profile, orientations=False):
+    if orientations and _library() is not None:
+        return _recover_native(pixels, 1, profile)
     # For each possible position of the 8x8 grid use circular correlation to
     # find the strongest pilot match. Bound the search cost on big negatives.
     patch = np.ascontiguousarray(pixels[: 2 * MIN_SIZE, : 2 * MIN_SIZE])
@@ -316,6 +335,8 @@ def _crop(pixels, profile, orientations=False):
 
 
 def _reconstruction(pixels):
+    if _library() is not None:
+        return _recover_native(pixels, 3, portable.SOFT)
     estimate, weight = portable.reconstruction_votes(pixels)
     if np.count_nonzero(estimate.ravel() * _PILOT > 0) < 98:
         return None
@@ -344,23 +365,32 @@ def recover(pixels: np.ndarray) -> tuple[dict | None, str | None]:
     # sharpening can also change the apparent spacing of the luma coefficients.
     if min(pixels.shape[:2]) >= MIN_SIZE:
         pixels = np.ascontiguousarray(pixels)
-        if min(pixels.shape[:2]) >= 2 * MIN_SIZE:
-            claim = _reconstruction(pixels)
+        lib = _library()
+        if lib is not None:
+            method = np.zeros(3, dtype=np.int32)
+            claim = payload._from_body(_blood.body(lib, lib.bp1_retry, *_blood.image(pixels), *_blood.data(method)))
             if claim:
-                return claim, "reconstruction"
-        for base in (portable.SOFT, portable.DETAIL):
-            claim = _recover_tiles(pixels, base)
-            if claim:
-                return claim, "tile_consensus"
-        step, threshold = portable.STILL
-        profiles = [(step, threshold * factor) for factor in (2, 6)]
-        profiles.extend((round(step * gain), threshold) for gain in (0.75, 1.25, 1.5))
-        for base in (portable.SOFT, portable.DETAIL):
-            profiles.extend((round(base[0] * gain), base[1]) for gain in (0.75, 1.25, 4 / 3))
-        for profile in profiles:
-            claim = _unpack(_votes(pixels, profile=profile))
-            if claim:
-                return claim, f"profile_{profile[0]}_{profile[1]}"
+                kind, step, texture = method
+                names = {1: "reconstruction", 2: "tile_consensus", 3: f"profile_{step}_{texture}"}
+                return claim, names[kind]
+        else:
+            if min(pixels.shape[:2]) >= 2 * MIN_SIZE:
+                claim = _reconstruction(pixels)
+                if claim:
+                    return claim, "reconstruction"
+            for base in (portable.SOFT, portable.DETAIL):
+                claim = _recover_tiles(pixels, base)
+                if claim:
+                    return claim, "tile_consensus"
+            step, threshold = portable.STILL
+            profiles = [(step, threshold * factor) for factor in (2, 6)]
+            profiles.extend((round(step * gain), threshold) for gain in (0.75, 1.25, 1.5))
+            for base in (portable.SOFT, portable.DETAIL):
+                profiles.extend((round(base[0] * gain), base[1]) for gain in (0.75, 1.25, 4 / 3))
+            for profile in profiles:
+                claim = _unpack(_votes(pixels, profile=profile))
+                if claim:
+                    return claim, f"profile_{profile[0]}_{profile[1]}"
     image = Image.fromarray(pixels)
     if min(image.size) >= MIN_SIZE:
         claim, method = _deskew(image)
@@ -414,6 +444,20 @@ def _deskew(image):
     candidates = []
     for method, value in _transforms():
         patch = _correct(probe, method, value, center)
+        lib = _library()
+        if lib is not None:
+            gray = np.ascontiguousarray(patch, dtype=np.uint8)
+            aligned = np.empty(1600, dtype=np.float64)
+            best = np.empty(2, dtype=np.float64)
+            for profile in (portable.SOFT, portable.DETAIL):
+                if not _blood.call(lib, lib.bp1_probe, *_blood.data(gray), profile[0],
+                                   *_blood.data(aligned), *_blood.data(best)):
+                    continue
+                claim = _unpack(aligned, recovery=True)
+                if claim:
+                    return claim, f"{method}_{value}"
+                candidates.append((float(best[0]), method, value, profile))
+            continue
         projection = portable.diagonal_probe(np.asarray(patch))
         for profile in (portable.SOFT, portable.DETAIL):
             step = profile[0]

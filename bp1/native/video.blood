@@ -1,0 +1,341 @@
+namespace pixelmark
+
+// The video format places chroma blocks in two 160x320 strips and a low bit
+// in every complete 8x8 block. Frame numbers do not travel with a video file.
+// Each carrier estimates its own displacement on a 40x40 grid.
+priv fn video_valid(n: u64, w: u64, ch: u64) -> bool {
+    valid(n,w,ch) && w >= 320 && n/(w*ch) >= 320 && n/ch <= 64000000
+}
+
+priv fn video_cr(r: f64, g: f64, b: f64, legacy: bool) -> f64 {
+    if legacy { (r*0.5 - g*0.418688) - b*0.081312 }
+    else { (r*0.5 - g*0.454153) - b*0.045847 }
+}
+
+priv fn video_rem(x: f64) -> f64 {
+    let v = x+12.0
+    (v - 24.0*std.f64.floor(v/24.0))-12.0
+}
+
+priv fn video_index(i: u64, phase: u64) -> u64 {
+    ((i/40 + phase*7) % 40)*40 + (i%40 + phase*13)%40
+}
+
+priv fn video_strip(i: u64, w: u64, h: u64, ch: u64) -> u64 {
+    let y = (h/16 - 20 + i/40)*8
+    let x = if i%40 < 20 {i%40} else {w/8-40 + i%40}
+    (y*w+x*8)*ch
+}
+
+priv fn video_variable(p: [u8], w: u64, h: u64, ch: u64) -> bool {
+    let previous: [f64; 40] = [0.0; 40]
+    let edges = 0u64
+    for i in 0..1600u64 {
+        let pos = video_strip(i,w,h,ch)+(4*w+4)*ch
+        let sample = video_cr(p[pos].to_f64(),p[pos+1].to_f64(),p[pos+2].to_f64(),false)
+        let x = i%40
+        if i >= 40 && std.f64.abs(sample-previous[x]) > 12.0 { edges = edges+1 }
+        if x%20 != 0 && std.f64.abs(sample-previous[x-1]) > 12.0 { edges = edges+1 }
+        previous[x] = sample
+    }
+    // Two independent strips, each with 39*20 vertical and 40*19 horizontal edges.
+    edges*4 > 3080
+}
+
+priv fn video_chroma(mut p: [u8], w: u64, h: u64, ch: u64, anchor: u64, bits: [u8]) {
+    let stride = w*ch
+    for i in 0..1600u64 {
+        let start = video_strip(i,w,h,ch)
+        let r = 0u32
+        let g = 0u32
+        let b = 0u32
+        for by in 0..8u64 {
+            let row = start + by*stride
+            for bx in 0..8u64 {
+                let j = row + bx*ch
+                r = r+p[j].to_u32()
+                g = g+p[j+1].to_u32()
+                b = b+p[j+2].to_u32()
+            }
+        }
+        let cr = video_cr(r.to_f64()/64.0,g.to_f64()/64.0,b.to_f64()/64.0,false)
+        let target = bits[video_index(i,40-anchor%40)].to_f64()*12.0
+        let cap = if textured(p,start,stride,ch,72) {10.0f64} else {9.0f64}
+        let delta = std.num.clamp(video_rem(target-cr),-cap,cap)
+        let dr = std.f64.round_ties_even(delta*1.5748).to_i32()
+        let dg = std.f64.round_ties_even(delta*(-0.4681)).to_i32()
+        for by in 0..8u64 {
+            let row = start+by*stride
+            for bx in 0..8u64 {
+                let j = row+bx*ch
+                p[j] = std.num.clamp(p[j].to_i32()+dr,0,255).to_u8()
+                p[j+1] = std.num.clamp(p[j+1].to_i32()+dg,0,255).to_u8()
+            }
+        }
+    }
+}
+
+pub fn embed_frame(mut pixels: [u8], w: u64, channels: u64, frame: u64, count: u64, bits: [u8], mut raw: [u8]) -> i32 {
+    if !video_valid(pixels.len(),w,channels) || bits.len()!=1600 || raw.len()!=140 { return -1 }
+    for x in bits { if x>1 { return -1 } }
+    let h = pixels.len()/(w*channels)
+    let anchor = frame/5
+    let offset = frame%5
+    if frame==1 && count!=0 && count<=5 {
+        anchor=1
+        offset=0
+    }
+    if offset==2 && video_variable(pixels,w,h,channels) {
+        anchor=anchor+20
+        offset=0
+    }
+    if offset==0 { video_chroma(mut pixels,w,h,channels,anchor,bits) }
+    let votes: [f64; 1600] = [0.0; 1600]
+    let phase = 40-frame%40
+    for y in 0..(h/8) {
+        for x in 0..(w/8) {
+            let i = video_index((y%40)*40+x%40, phase)
+            let at = ((y*8+3)*w+x*8+3)*channels+2
+            pixels[at] = (pixels[at]/2)*2+bits[i]
+            votes[i] = votes[i]+(if pixels[at]%2==1 { 16.0 } else {-16.0})
+        }
+    }
+    unpack(votes, false, mut raw)
+}
+
+// Map an oriented square back to its source without allocating a rotated frame.
+// edge=8 addresses block origins, edge=1 addresses pixels inside each block.
+priv fn video_origin(y: u64, x: u64, w: u64, h: u64, edge: u64, view: u64, stride: u64, ch: u64) -> u64 {
+    let r = y
+    let c = x
+    if view%4==1 { r=x; c=w-edge-y }
+    if view%4==2 { r=h-edge-y; c=w-edge-x }
+    if view%4==3 { r=h-edge-x; c=y }
+    if view>=4 { c=w-edge-c }
+    r*stride+c*ch
+}
+
+priv fn video_measure(p: [u8], start: u64, offsets: [u64], margin: u64, i: u64, mut rows: [f64]) {
+    let r = 0u32
+    let g = 0u32
+    let b = 0u32
+    for y in margin..(8-margin) {
+        for x in margin..(8-margin) {
+            let at = start+offsets[y*8+x]
+            r = r+p[at].to_u32()
+            g = g+p[at+1].to_u32()
+            b = b+p[at+2].to_u32()
+        }
+    }
+    let scale = if margin==0 {64.0f64} else {36.0f64}
+    for tag in 0..2u64 {
+        let value = video_cr(r.to_f64()/scale,g.to_f64()/scale,b.to_f64()/scale,tag==1)
+        rows[(1+margin*2+tag)*1600+i] = std.f64.abs(video_rem(value))-6.0
+    }
+}
+
+priv fn video_scores(p: [u8], w: u64, ch: u64, view: u64, mut scores: [f64]) {
+    let h = p.len()/(w*ch)
+    let stride = w*ch
+    let width = if view%2==1 {h} else {w}
+    let height = if view%2==1 {w} else {h}
+    let offsets: [u64; 64] = [0; 64]
+    for i in 0..64u64 { offsets[i] = video_origin(i/8,i%8,8,8,1,view,stride,ch) }
+    for i in 0..1600u64 { scores[i]=0.0; scores[8000+i]=0.0 }
+    let first = height/16-20
+    let cols = width/8
+    for by in 0..(height/8) {
+        for bx in 0..cols {
+            let start = video_origin(by*8,bx*8,w,h,8,view,stride,ch)
+            let grid = by%40*40 + bx%40
+            let sparse = if p[start+offsets[27]+2]%2==1 {16.0f64} else {-16.0f64}
+            scores[grid]=scores[grid]+sparse
+            if by>=first && by<first+40 && (bx<20 || bx>=cols-20) {
+                let strip = (by-first)*40 + (if bx<20 {bx} else {bx+40-cols})
+                video_measure(p,start,offsets,0,strip,mut scores)
+                video_measure(p,start,offsets,1,strip,mut scores)
+            }
+            let energy = 0i32
+            for i in 8..64u64 {
+                let diff = p[start+offsets[i]+1].to_i32()-p[start+offsets[i-8]+1].to_i32()
+                energy = energy + (if diff<0 {-diff} else {diff})
+                if energy>=72 { break }
+            }
+            if energy<72 { scores[8000+grid]=scores[8000+grid]+sparse; continue }
+            let sum = 0i32
+            for i in 0..64u64 {
+                let j = start+offsets[i]
+                let luma = (77*p[j].to_i32()+150*p[j+1].to_i32()+29*p[j+2].to_i32()+128)/256
+                sum = sum + BASIS[i%8]*luma
+            }
+            let d = residual(sum,3400)
+            scores[8000+grid]=scores[8000+grid]+(if d<0 {-d} else {d}).to_f64()-1700.0
+        }
+    }
+}
+
+priv fn video_align(scores: [f64], index: u64, mut aligned: [f64]) -> i32 {
+    let base = index*1600
+    let best = -129i32
+    let phase = 0u64
+    for j in 0..40u64 {
+        let score = 0i32
+        for i in 0..128u64 {
+            let target = ORDER[i]
+            let value = scores[base+video_index(target,j)]
+            let sign = if value>0.0 {1i32} else if value<0.0 {-1i32} else {0i32}
+            score = score+(if MASK[target]==1 {sign} else {-sign})
+        }
+        if score>best { best=score; phase=j }
+    }
+    for i in 0..1600u64 { aligned[i] = scores[base+video_index(i,phase)] }
+    best
+}
+
+pub fn video_still(pixels: [u8], w: u64, channels: u64, mut raw: [u8]) -> i32 {
+    if !video_valid(pixels.len(),w,channels) || raw.len()!=140 { return -1 }
+    let scores: [f64;9600] = [0.0;9600]
+    let aligned: [f64;1600] = [0.0;1600]
+    video_scores(pixels,w,channels,0,mut scores)
+    for index in [0u64,1u64,5u64] {
+        if video_align(scores,index,mut aligned)>=68 && unpack(aligned,false,mut raw)==1 { return 1 }
+    }
+    0
+}
+
+// State begins with an overall candidate flag. Each orientation and carrier
+// has a separate active flag and 1600 f64 totals. Recovery adds a bounded
+// heap of twelve evidence rows to each stream. Age is only a tie breaker.
+// Compress ages to the relative order of retained frames so stream length
+// never changes the memory requirement or exhausts a frame counter.
+priv const VIDEO_BASIC: u64 = 1601
+priv const VIDEO_EXTENDED: u64 = 20826
+priv const VIDEO_ROW: u64 = 1602
+
+priv fn video_before(state: [f64], a: u64, b: u64) -> bool {
+    state[a]<state[b] || (state[a]==state[b] && state[a+1]<state[b+1])
+}
+
+priv fn video_copy_row(mut state: [f64], to: u64, src: u64) {
+    for i in 0..VIDEO_ROW { state[to+i]=state[src+i] }
+}
+
+priv fn video_keep(mut state: [f64], heap: u64, strength: i32, votes: [f64]) -> bool {
+    let n = state[heap]
+    if !(n>=0.0 && n<=12.0 && std.f64.floor(n)==n) { return false }
+    let head = heap+1
+    let count = n.to_u64()
+    let pos = count
+    let weight = strength.to_f64()
+    if count<12 {
+        state[heap]=n+1.0
+        while pos>0 {
+            let parent = (pos-1)/2
+            let index = head+parent*VIDEO_ROW
+            if state[index]<=weight { break }
+            video_copy_row(mut state,head+pos*VIDEO_ROW,index)
+            pos=parent
+        }
+    } else {
+        if weight<state[head] { return true }
+        let age = state[head+1]
+        for i in 0..12u64 {
+            let rank = head+i*VIDEO_ROW+1
+            if state[rank]>age { state[rank] -= 1.0 }
+        }
+        pos=0
+        while pos*2+1<12 {
+            let child = pos*2+1
+            let ix = head+child*VIDEO_ROW
+            if child+1<12 && video_before(state,ix+VIDEO_ROW,ix) { child += 1 }
+            let at = head+child*VIDEO_ROW
+            if state[at]>weight { break }
+            video_copy_row(mut state,head+pos*VIDEO_ROW,at)
+            pos=child
+        }
+    }
+    let start = head+pos*VIDEO_ROW
+    state[start]=weight
+    state[start+1]=state[heap]
+    for i in 0..1600u64 { state[start+2+i]=votes[i] }
+    true
+}
+
+priv fn video_agree(present: bool, mut raw: [u8], next: [u8]) -> bool {
+    for i in 0..140u64 {
+        if present && raw[i]!=next[i] { return false }
+        raw[i]=next[i]
+    }
+    true
+}
+
+// Initialize both state and raw to zero once per clip and reuse for every
+// frame. Continue on 1, stop on a conflicting record (0) or invalid input (-1).
+pub fn video_step(pixels: [u8], w: u64, channels: u64, recovery: bool, mut state: [f64], mut raw: [u8]) -> i32 {
+    let views = if recovery {8u64} else {1u64}
+    let span = if recovery {VIDEO_EXTENDED} else {VIDEO_BASIC}
+    if !video_valid(pixels.len(),w,channels) || raw.len()!=140 || state.len()!=1+views*6*span { return -1 }
+    if state[0]==-1.0 { return 0 }
+    if state[0]!=0.0 && state[0]!=1.0 { return -1 }
+    let scores: [f64;9600] = [0.0;9600]
+    let votes: [f64;1600] = [0.0;1600]
+    let next: [u8;140] = [0;140]
+    for view in 0..views {
+        video_scores(pixels,w,channels,view,mut scores)
+        for index in 0..6u64 {
+            let strength = video_align(scores,index,mut votes)
+            if strength<44 { continue }
+            let base = 1+(view*6+index)*span
+            if recovery && strength>=68 && !video_keep(mut state,base+1601,strength,votes) { return -1 }
+            state[base]=1.0
+            for i in 0..1600u64 { state[base+1+i] += votes[i] }
+            if unpack(votes,false,mut next)==1 {
+                if !video_agree(state[0]==1.0,mut raw,next) {
+                    state[0] = -1.0
+                    for i in 0..140u64 { raw[i]=0 }
+                    return 0
+                }
+                state[0]=1.0
+            }
+        }
+    }
+    1
+}
+
+// First attempt each global sum. Only if that fails, reconstruct the
+// confidence-weighted sum of the strongest twelve matching frames.
+pub fn video_finish(recovery: bool, state: [f64], mut raw: [u8]) -> i32 {
+    let streams = if recovery {48u64} else {6u64}
+    let span = if recovery {VIDEO_EXTENDED} else {VIDEO_BASIC}
+    if raw.len()!=140 || state.len()!=1+streams*span { return -1 }
+    if state[0]==-1.0 { return 0 }
+    if state[0]!=0.0 && state[0]!=1.0 { return -1 }
+    let present = state[0]==1.0
+    let next: [u8;140] = [0;140]
+    for stream in 0..streams {
+        let base = 1+span*stream
+        if state[base]==0.0 { continue }
+        let hit = unpack(state[base+1..base+1601],recovery,mut next)
+        if recovery && hit==0 {
+            let n = state[base+1601]
+            if !(n>=0.0 && n<=12.0 && std.f64.floor(n)==n) { return -1 }
+            if n>0.0 {
+                let weighted: [f64;1600] = [0.0;1600]
+                for row in 0..n.to_u64() {
+                    let start = base+1602+row*VIDEO_ROW
+                    let weight = state[start]
+                    for i in 0..1600u64 { weighted[i] += weight*state[start+2+i] }
+                }
+                hit=unpack(weighted,true,mut next)
+            }
+        }
+        if hit==1 {
+            if !video_agree(present,mut raw,next) {
+                for i in 0..140u64 { raw[i]=0 }
+                return 0
+            }
+            present=true
+        }
+    }
+    if present {1} else {0}
+}

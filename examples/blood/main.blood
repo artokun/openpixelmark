@@ -1,0 +1,40 @@
+namespace demo
+
+// Fixed test vector. Real publishers must assign fresh identifiers and times,
+// check public labels and supply an accurate description of how the file was made.
+priv fn example(mut raw: [u8]) {
+    let header: [u8;28] = [
+        66,80,49,0, 0,0,0,0,
+        0,0,0,0, 0,0,64,0, 128,0,0,0, 0,0,0,1,
+        7,6,1,4
+    ]
+    for i in 0..28u64 { raw[i] = header[i] }
+    let text = b"ExampleStudio1Demo"
+    for i in 0..text.len() { raw[28+i] = text[i] }
+}
+
+priv fn same(left: [u8], right: [u8]) -> bool {
+    for i in 0..140u64 { if left[i] != right[i] { return false } }
+    true
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let raw: [u8;140] = [0;140]
+    example(mut raw)
+    let claim: [u8;140] = [0;140]
+    let still = Vec.filled<u8>(320*320*3, 128)
+    if pixelmark.embed_image(mut still,320,3,0,0,0,raw) != 1 { return 1 }
+    if pixelmark.extract_image(still,320,3,1,1,mut claim) != 1 || !same(claim,raw) { return 2 }
+
+    // State and recovered bytes belong to this clip and span every frame.
+    let state = Vec.filled<f64>(9607,0.0)
+    let decoded: [u8;140] = [0;140]
+    for frame in 0..6u64 {
+        let rgb = Vec.filled<u8>(320*320*3,(110+frame).to_u8())
+        if pixelmark.embed_image(mut rgb,320,3,1,frame,6,raw) != 1 { return 3 }
+        if pixelmark.step_frame(rgb,320,3,0,mut state,mut decoded) != 1 { return 4 }
+    }
+    if pixelmark.finish_video(0,state,mut decoded) != 1 || !same(decoded,raw) { return 5 }
+    let _ = try std.sys.Stdio.write_out(b"Recovered the exact BP1 record from a still and a six-frame clip.\n")
+    0
+}

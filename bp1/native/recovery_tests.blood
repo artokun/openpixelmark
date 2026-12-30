@@ -1,0 +1,77 @@
+namespace pixelmark
+
+test "pilot sees complete, inverted, erased and marginal evidence" {
+    let bank: [u64;128] = [0;128]
+    sync_bank(1,mut bank)
+    let votes: [i32;1600] = [0;1600]
+    for count in [128u64,67u64,66u64,0u64] {
+        for i in 0..128u64 {
+            let p = ORDER[i]
+            let sign: i32 = if MASK[p] == 1 { 1 } else { -1 }
+            votes[p] = if i<count { sign } else { 0 }
+        }
+        let hit = no_sync()
+        sync_peak(votes,0,0,1,bank,mut hit)
+        assert hit.strength == (if count>66 { count.to_i32() } else { 66 })
+        assert hit.row == 0 && hit.col == 0
+    }
+    for i in 0..128u64 {
+        let p = ORDER[i]
+        votes[p] = if MASK[p] == 1 { -1 } else { 1 }
+    }
+    let inv = no_sync()
+    sync_peak(votes,0,0,1,bank,mut inv)
+    assert inv.strength < 67
+}
+
+test "bottom right pilot phase and reflected inverse are aligned" {
+    let bank: [u64;1024] = [0;1024]
+    sync_bank(8,mut bank)
+    let pattern: [i32;1600] = [0;1600]
+    for i in 0..128u64 {
+        let p = ORDER[i]
+        pattern[p] = if MASK[p] == 1 { 3 } else { -2 }
+    }
+    let votes: [i32;1600] = [0;1600]
+    let scores: [f64;1600] = [0.0;1600]
+    for v in 0..8u64 {
+        for i in 0..1600u64 {
+            let r = i/40
+            let c = i%40
+            if v>=4 { c=39-c }
+            let j = if v%4 == 0 { r*40+c }
+                    else if v%4 == 1 { (39-c)*40+r }
+                    else if v%4 == 2 { (39-r)*40+39-c }
+                    else { c*40+39-r }
+            let slot = ((j/40+39)%40)*40+((j%40+39)%40)
+            votes[slot] = if v==1 || v==3 || v==4 || v==6 { -pattern[i] } else { pattern[i] }
+        }
+        let hit = no_sync()
+        sync_peak(votes,6,7,8,bank,mut hit)
+        assert hit.strength==128 && hit.view==v && hit.row==39 && hit.col==39
+        assert hit.x==6 && hit.y==7
+        align_sync(votes,hit,mut scores)
+        for i in 0..1600u64 { assert scores[i]==pattern[i].to_f64() }
+    }
+}
+
+test "recovery rejects malformed inputs before writing results" {
+    let short: [u8;8] = [0;8]
+    let raw: [u8;140] = [77;140]
+    let scores: [f64;1600] = [0.0;1600]
+    let best: [f64;2] = [12.0;2]
+    assert crop(short,0,3,2856,-1,true,mut raw)==-1
+    assert crop(short,320,0,2856,-1,false,mut raw)==-1
+    assert reconstruct(short,320,4,mut raw)==-1
+    assert probe_step(short,2856,mut scores,mut best)==-1
+    assert best[0]==12.0 && raw[0]==77
+}
+
+test "flat grayscale probe has no diagonal evidence" {
+    let gray = std.buf.filled<u8>(327*327,120)
+    let scores: [f64;1600] = [0.0;1600]
+    let best: [f64;2] = [12.0;2]
+    assert probe(gray.view_of(),mut scores,mut best)==0
+    assert best[0]==0.0 && best[1]==0.0
+    assert probe_step(gray.view_of(),2500,mut scores,mut best)==-1
+}
