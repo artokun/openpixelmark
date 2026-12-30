@@ -57,11 +57,22 @@ Install [OpenPixelMark from Comfy Registry](https://registry.comfy.org/nodes/com
 
 The [VAE Decode proposal](https://github.com/Comfy-Org/ComfyUI/pull/18739) uses the registered package for default-on local marking. Both standard and tiled decoders can opt out. The [companion Settings proposal](https://github.com/Comfy-Org/ComfyUI_frontend/pull/26210) adds a global opt-out for UI submissions. These are upstream proposals. The released standalone nodes work without either change.
 
+## Hosted usage and privacy
+
+Local SDK operations, including video watermarking, work offline and send no usage reports. The hosted checker processes the full image in memory. It keeps [daily aggregate counts](https://openpixelmark.com/privacy#counts) for service usage, processing, detections, signing and recognized model families. The reporting table contains no images, raw labels, file identifiers or account details. Browser signing reports are optional and off by default.
+
+Repeated checks count again. The totals cannot identify unique files or tell which signed files came back. Provider and model categories reflect embedded claims. A verified signature identifies a registered signing key and does not validate the model claim.
+
+## Contact
+
+Email [contact@openpixelmark.com](mailto:contact@openpixelmark.com) for privacy, legal or public agency inquiries. Use [GitHub Issues](https://github.com/artokun/openpixelmark/issues) for public bugs and feature requests. Keep sensitive media, credentials and personal details out of public reports. See [how we handle email](https://openpixelmark.com/privacy#contact).
+
 ## Inspect the results
 
 | Test | Outcome | Scope |
 | --- | --- | --- |
 | [Public SDK video replay](benchmarks/video.md#public-sdk) | 0/6 exact at CRF 23, 6/6 at CRF 28, 0/24 alternating-frame subsets | One synthetic clip, six records. [Run it locally](benchmarks/video_sdk.py). |
+| [Encoder-aware video prototype](benchmarks/video-encoder.md) | Recovered 64/64 core records and 104/104 overlapping half-second cuts. Only 9/64 core files passed every numeric check. | Four simulated camera moves. All nine passes came from one scene with visible mottling. [Per-file measurements](benchmarks/video-encoder.csv). |
 | [Motion-tracked video prototype](benchmarks/video-motion.md) | Build B recovered 32/32 core records and 52/52 half-second cuts. Growth stayed under 5% on 31/32 core files. | Two new simulated camera moves. No core file exceeded 46 dB after decoding. Faint mottling remained. [Per-file measurements](benchmarks/video-motion.csv). |
 | [Learned video prototype](benchmarks/video-learned.md) | Build C recovered 32/32 core records and 52/52 half-second cuts. 0/32 core files passed every numeric check. | Two new one-second clips. Visible patches remain. [All three blind runs](benchmarks/video-learned.csv) · [Pattern timing](benchmarks/video-learned.md#why-changing-pixels-changes-the-file-size) |
 | [Adaptive video prototype](benchmarks/video-adaptive.md) | Build B recovered 32/32 core records and all 52 half-second cuts. Only 8/32 core cases met all numeric targets. | Two one-second scenes. Visible patches remain. See [paired size and decoded quality](benchmarks/video-adaptive.csv). |

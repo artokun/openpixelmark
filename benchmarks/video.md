@@ -2,6 +2,10 @@
 
 The public Python SDK writes a BP1 record across decoded frames. An experimental reader and writer also tested a time-varying border. The border results below apply only to that prototype. The web checker and creator signer accept still images only.
 
+## Encoder feedback experiment
+
+The same [encoder-aware prototype](video-encoder.md) recovered 32/32 core records on each of two fresh sets. Of 64 files, 55 stayed under 5% growth and 14 exceeded 46 dB after decoding. All nine joint passes came from one scene with a visible patch. The [matched replay](video-encoder-replay.csv) shows the previous writer passed six of the same 64 cases. Both sets failed visual review.
+
 ## Motion tracking experiment
 
 [Build B](video-motion.md) recovered all 32 core records and all 52 overlapping half-second cuts. One core file grew by more than 5%. All 32 missed 46 dB after decoding, and visible mottling remained on smooth areas. [Matched replays](video-motion-replay.csv) include fixed placement and the earlier writer.
