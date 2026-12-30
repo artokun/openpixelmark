@@ -1,0 +1,108 @@
+namespace opmcli
+
+// First value >= key. Tables are sorted by code point or composition pair.
+priv fn rec_bound(values: [u64], key: u64) -> u64 {
+    let lo = 0u64
+    let hi = values.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if values[mid] < key { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+// A sentinel marks non-printable scalars and those never allowed in NFC.
+priv fn rec_class(c: u64) -> u64 {
+    let i = rec_bound(RECORD_PROPS, (c + 1) * 512)
+    RECORD_PROPS[i-1] % 512
+}
+
+priv fn rec_append(c: u64, mut chars: Vec<u64>, mut classes: Vec<u64>) {
+    let rank = rec_class(c)
+    let j = chars.len()
+    chars.push(c)
+    classes.push(rank)
+    if rank == 0 { return }
+    while j > 0 && classes[j-1] > rank {
+        chars[j] = chars[j-1]
+        classes[j] = classes[j-1]
+        j -= 1
+    }
+    chars[j] = c
+    classes[j] = rank
+}
+
+priv fn rec_decompose(c: u64, mut chars: Vec<u64>, mut classes: Vec<u64>) {
+    // Unicode Hangul syllable algorithm, with 21 vowels and 28 final states.
+    if c >= 0xac00 && c <= 0xd7a3 {
+        let index = c - 0xac00
+        rec_append(0x1100 + index / 588, mut chars, mut classes)
+        rec_append(0x1161 + (index / 28) % 21, mut chars, mut classes)
+        if index % 28 != 0 { rec_append(0x11a7 + index % 28, mut chars, mut classes) }
+        return
+    }
+    let i = rec_bound(RECORD_DECOMP, c * 65536)
+    if RECORD_DECOMP[i] / 65536 != c {
+        rec_append(c, mut chars, mut classes)
+        return
+    }
+    for j in (RECORD_DECOMP[i] % 65536)..(RECORD_DECOMP[i+1] % 65536) {
+        rec_append(RECORD_FLAT[j], mut chars, mut classes)
+    }
+}
+
+priv fn rec_combine(a: u64, b: u64) -> u64 {
+    if a >= 0x1100 && a <= 0x1112 && b >= 0x1161 && b <= 0x1175 {
+        return 0xac00 + (a-0x1100) * 588 + (b-0x1161) * 28
+    }
+    if a >= 0xac00 && a <= 0xd7a3 && (a-0xac00) % 28 == 0 && b > 0x11a7 && b <= 0x11c2 {
+        return a + b - 0x11a7
+    }
+    let key = a * 2097152 + b
+    let i = rec_bound(RECORD_PAIRS, key)
+    if i < RECORD_PAIRS.len() && RECORD_PAIRS[i] == key { return RECORD_COMPOSED[i] }
+    0
+}
+
+// Preserve the submitted identity exactly. Reject a string if canonical
+// decomposition, reordering and recomposition change any scalar.
+priv fn rec_printable_nfc(s: str) -> bool {
+    let ascii = true
+    for i in 0..s.len() {
+        let byte = s.byte(i)
+        if byte < 32 || byte == 127 { return false }
+        if byte > 127 { ascii = false }
+    }
+    if ascii { return true }
+    let chars = Vec.new<u64>()
+    let classes = Vec.new<u64>()
+    for cp in s.chars() {
+        let c = cp.to_u64()
+        if rec_class(c) == 511 { return false }
+        rec_decompose(c, mut chars, mut classes)
+    }
+    let len = 0u64
+    let starter = 0u64
+    let last = 0u64
+    for j in 0..chars.len() {
+        let item = chars[j]
+        let rank = classes[j]
+        if len > 0 && (last == 0 || last < rank) {
+            let combined = rec_combine(chars[starter], item)
+            if combined != 0 {
+                chars[starter] = combined
+                continue
+            }
+        }
+        if rank == 0 { starter = len }
+        chars[len] = item
+        len += 1
+        last = rank
+    }
+    let pos = 0u64
+    for cp in s.chars() {
+        if pos >= len || chars[pos] != cp.to_u64() { return false }
+        pos += 1
+    }
+    pos == len
+}

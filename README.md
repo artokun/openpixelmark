@@ -1,14 +1,26 @@
 # OpenPixelMark · Image and video watermarking
 
-Write a compact provenance record into image pixels or share one record across video frames. The Blood engine and Python SDK run offline. The [online checker](https://openpixelmark.com/) and [ComfyUI nodes](https://github.com/artokun/ComfyUI-OpenPixelMark) support still images. Video watermarking and [MP4 metadata](docs/mp4.md) are experimental local tools.
+Write a compact provenance record into image pixels or share one record across video frames. The native Blood command line and Python SDK run offline. The [online checker](https://openpixelmark.com/) and [ComfyUI nodes](https://github.com/artokun/ComfyUI-OpenPixelMark) support still images. Video watermarking and [MP4 metadata](docs/mp4.md) are experimental local tools.
 
-[Try a still image](#try-it-locally) · [Mark video frames](#video-frames) · [Check the measurements](#inspect-the-results)
+[Install the CLI](docs/cli.md#install-and-verify) · [Use Python](#try-it-locally) · [Mark video files](docs/cli.md#mark-and-check-h264-video) · [Check the measurements](#inspect-the-results)
 
-**A readable record is an unsigned claim.** Anyone can write or copy one. A missing record is inconclusive. This release does not establish authorship, SynthID parity or regulatory compliance.
+**A readable record is an unsigned claim.** Anyone can write or copy one. A missing record is inconclusive. This release does not establish authorship, SynthID parity or regulatory compliance. See the [California AI Transparency Act guide](https://openpixelmark.com/california-ai-transparency-act).
+
+## Native CLI
+
+[Verify and install `opm`](docs/cli.md) for Apple Silicon on macOS 15+ or Windows x64. Still images and MP4 metadata need no Python, account or external codec. Video pixel operations use local FFmpeg and ffprobe. The writer checks the compressed export before publishing it to a new path.
+
+```sh
+opm read image.png --recover
+opm embed source.jpg marked.png --provider Example --system Studio --version 1 --model-id example/model
+opm video read clip.mp4
+```
+
+Use accurate public labels. A successful pixel read prints the complete JSON record. A miss prints `null`. See the [video limits](docs/cli.md#mark-and-check-h264-video) and [how to compare metadata with decoded pixels](docs/cli.md#add-a-separate-mp4-or-mov-record).
 
 ## Blood SDK
 
-[Run a Blood example](docs/blood.md) or use the [native C interface](bp1/native/include/pixelmark.h). On the M1 Max and Core i9-13900KS, marking and reading a 1024 × 1024 image ran 1.31× faster than the previous SDK. [See raw timings and reproduce the test](benchmarks/sdk-timing.md).
+[Run a Blood example](docs/blood.md) or use the [native C interface](bp1/native/include/pixelmark.h). On the M1 Max and Core i9-13900KS, the SDK marked and read a 1024 × 1024 image in memory 1.31× faster than the previous SDK. The test excludes file decoding and compression. [See raw timings and reproduce the test](benchmarks/sdk-timing.md).
 
 ## Try it locally
 
@@ -103,10 +115,10 @@ python -m pip install '.[test]'
 python -m pytest -q
 ```
 
-The repository includes [Blood source and rebuild instructions](BUILD.md), checksum-pinned libraries for Windows x64 and Apple Silicon on macOS 15+, and a NumPy fallback for other platforms. It also includes an optional [reader service and interface](reader/README.md).
+The repository includes [Blood source and rebuild instructions](BUILD.md), [CLI checksums](bin/SHA256SUMS), [SDK library checksums](bp1/native/SHA256SUMS) and a NumPy fallback for other platforms. Set `OPM_CLI` to the absolute executable path to include the native command tests. The [reader service and interface](reader/README.md) are optional.
 
 ## License and origin
 
 The code is distributed under the [GNU GPL version 3](LICENSE) (GPL-3.0-only). Self-hosting and commercial use under the license have no audience threshold. Hosted plans and support are separate services. The public build has no private dependency.
 
-The initial four codec modules and tile implementation came from the [BP1 proposal](https://github.com/artokun/ComfyUI/tree/41d5e0cd340be59bf74b34f9b3b435ad48e8cdbb/comfy_extras/image_provenance). On 2026-12-29 this distribution separated them from the ComfyUI graph adapter, adjusted the test imports, and added a standalone command line and a portable service example. Earlier grants and third-party terms remain in force. The Blood runtime carries its [MIT notice](bp1/native/BLOOD-LICENSE). Other installed dependencies retain their own licenses.
+The initial four codec modules and tile implementation came from the [BP1 proposal](https://github.com/artokun/ComfyUI/tree/41d5e0cd340be59bf74b34f9b3b435ad48e8cdbb/comfy_extras/image_provenance). On 2026-12-29 this distribution separated them from the ComfyUI graph adapter, adjusted the test imports, and added a standalone command line and a portable service example. Earlier grants and third-party terms remain in force. See the [Blood MIT notice](bin/notices/blood/LICENSE), [Unicode notice](bin/notices/blood/UNICODE-LICENSE.txt) and [third-party credits](bin/notices/blood/THIRD-PARTY-NOTICES.md). Other installed dependencies retain their own licenses.

@@ -1,0 +1,10 @@
+Package {
+    name: "opmcli"
+    entry: "opmcli.main"
+    version: "0.2.0"
+    caps: [.Fs,.Env,.Process,.Clock,.Random,.Stdio]
+    deps: [
+        Dep { name: "pixelmark", caps: [] },
+        Dep { name: "image", source: .Blood, caps: [] }
+    ]
+}

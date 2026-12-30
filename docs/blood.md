@@ -1,8 +1,9 @@
 # Use the Blood SDK directly
 
-[Run the example](../examples/blood/main.blood) with Blood 0.0.26 from the repository root. Its only input is a fixed test record. It checks every byte after reading a still and a sequence of six frames. No Python runtime or external media is necessary.
+[Run the example](../examples/blood/main.blood) with Blood 0.0.26 from the repository root. Its only input is a fixed test record. It checks every byte after reading a still and a sequence of six frames. No Python runtime or external media is necessary. Run the first command once to fetch the workspace's [locked image dependency](../package.lock).
 
 ```sh
+blood pkg fetch
 blood build demo.main --offline --release --opt 3 -o demo
 ./demo
 ```

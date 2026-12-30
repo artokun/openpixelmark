@@ -1,0 +1,162 @@
+namespace opmcli
+
+// Public BP1 body. CRC and error correction belong to bpwire.
+@derive(std.Json)
+priv struct PublicRecord {
+    action: str,
+    assistive: bool,
+    model_id: str,
+    provider: str,
+    system: str,
+    timestamp: str,
+    uid: str,
+    version: str,
+}
+
+priv fn rec_label(s: str, model: bool) -> bool {
+    if s.is_empty() || s.len() > 111 || s.starts_with(" ") || s.ends_with(" ")
+        || s.starts_with(".") || s.starts_with("/") || s.contains("..")
+        || s.contains("@") || s.contains("\\") { return false }
+    if model {
+        if s.contains(":") || s.ends_with("/") || s.contains("/.") || s.split("/").len() > 2 {
+            return false
+        }
+    } else if s.contains("/") { return false }
+    rec_printable_nfc(s)
+}
+
+priv fn rec_uuid(raw: [u8]) -> str {
+    let hex = "0123456789abcdef"
+    let text = std.bytes.Bytes.with_capacity(36)
+    for i in 0..16u64 {
+        if i == 4 || i == 6 || i == 8 || i == 10 { text.push_byte(45) }
+        let x = raw[8+i].to_u64()
+        text.push_byte(hex.byte(x / 16))
+        text.push_byte(hex.byte(x % 16))
+    }
+    (try text.to_str()).ok() ?? ""
+}
+
+priv fn rec_nibble(c: u8) -> u8 {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    255
+}
+
+priv fn rec_parse_uuid(s: str, mut uid: [u8]) -> bool {
+    if s.len() != 36 { return false }
+    let p = 0u64
+    for i in 0..16u64 {
+        if i == 4 || i == 6 || i == 8 || i == 10 {
+            if s.byte(p) != 45 { return false }
+            p += 1
+        }
+        let hi = rec_nibble(s.byte(p))
+        let lo = rec_nibble(s.byte(p+1))
+        if hi > 15 || lo > 15 { return false }
+        uid[i] = hi * 16 + lo
+        p += 2
+    }
+    true
+}
+
+priv fn rec_pack(provider: str, system: str, version: str, model: str, altered: bool,
+    assistive: bool, uid: [u8], ns: i64, mut raw: [u8]) -> bool {
+    if raw.len() != 140 || uid.len() != 16 || (uid[6] & 240) != 64 || (uid[8] & 192) != 128
+        || ns < 0 || ns / 1000000000 > 4294967295 { return false }
+    if !rec_label(provider, false) || !rec_label(system, false) || !rec_label(version, false)
+        || !rec_label(model, true) || provider.len()+system.len()+version.len()+model.len() > 111 {
+        return false
+    }
+    raw[0] = 66
+    raw[1] = 80
+    raw[2] = 49
+    raw[3] = if altered { 1 } else { 0 }
+    if assistive { raw[3] += 2 }
+    let seconds = (ns / 1000000000).to_u64()
+    for j in 0..4u64 { raw[4+j] = ((seconds >> ((3-j)*8)) & 255).to_u8() }
+    for j in 0..16u64 { raw[8+j] = uid[j] }
+    let pos = 28u64
+    let labels = [provider.clone(), system.clone(), version.clone(), model.clone()]
+    for i in 0..4u64 {
+        raw[24+i] = labels[i].len().to_u8()
+        for j in 0..labels[i].len() {
+            raw[pos] = labels[i].byte(j)
+            pos += 1
+        }
+    }
+    for j in pos..140u64 { raw[j] = 0 }
+    true
+}
+
+/// Write a new canonical body using UTC and an OS-generated random UUIDv4.
+/// On any error, including entropy failure, leave the output unchanged.
+pub fn make(provider: str, system: str, version: str, model: str, altered: bool,
+    assistive: bool, mut raw: [u8]) -> bool needs { std.sys.Clock, std.sys.Random } {
+    let .Some(uid) = (try std.sys.Random.bytes(16)).ok() else { return false }
+    if uid.len() != 16 { return false }
+    uid[6] = (uid[6] & 15) | 64
+    uid[8] = (uid[8] & 63) | 128
+    rec_pack(provider, system, version, model, altered, assistive, uid, std.time.wall_ns(), mut raw)
+}
+
+priv fn rec_labels(raw: [u8]) -> Option<Vec<str>> {
+    if raw.len() != 140 || raw[0] != 66 || raw[1] != 80 || raw[2] != 49 || raw[3] > 3
+        || (raw[14] & 240) != 64 || (raw[16] & 192) != 128 { return .None }
+    let labels = Vec.new<str>()
+    let pos = 28u64
+    for i in 0..4u64 {
+        let end = pos + raw[24+i].to_u64()
+        if end > 139 || end == pos { return .None }
+        let .Some(s) = (try std.text.from_utf8_slice(raw[pos..end])).ok() else { return .None }
+        if !rec_label(s, i == 3) { return .None }
+        labels.push(s)
+        pos = end
+    }
+    for j in pos..140u64 { if raw[j] != 0 { return .None } }
+    .Some(labels)
+}
+
+pub fn valid_record(raw: [u8]) -> bool { rec_labels(raw).is_some() }
+
+/// Produce compact UTF-8 JSON with sorted keys. Malformed records yield null.
+pub fn print_record(raw: [u8]) -> str {
+    let .Some(labels) = rec_labels(raw) else { return "null" }
+    let ns = std.bytes.load_u32_be(raw, 4).to_i64() * 1000000000
+    std.json.encode(PublicRecord {
+        action: if (raw[3] & 1) != 0 { "altered" } else { "created" },
+        assistive: (raw[3] & 2) != 0,
+        model_id: labels[3].clone(),
+        provider: labels[0].clone(),
+        system: labels[1].clone(),
+        timestamp: std.time.format_rfc3339(std.time.Timestamp { ns: ns }),
+        uid: rec_uuid(raw),
+        version: labels[2].clone(),
+    })
+}
+
+priv fn rec_string(root: std.json.DocNode, key: str) -> str {
+    let .Some(v) = root.get(key) else { return "" }
+    v.as_str() ?? ""
+}
+
+/// Accept exactly eight distinct keys. Reject lone surrogate escapes rather
+/// than silently substituting a different public identity.
+pub fn parse_record(text: str, mut raw: [u8]) -> bool {
+    let opts = std.json.ParseOptions { max_depth: 2, surrogates: .Reject }
+    let .Some(doc) = (try std.json.Doc.parse_with(text, opts)).ok() else { return false }
+    let root = doc.root()
+    if !root.is_object() || root.len() != 8 { return false }
+    let action = rec_string(root, "action")
+    if action != "created" && action != "altered" { return false }
+    let .Some(flag) = root.get("assistive") else { return false }
+    let .Some(assistive) = flag.as_bool() else { return false }
+    let uid: [u8; 16] = [0; 16]
+    if !rec_parse_uuid(rec_string(root, "uid"), mut uid) { return false }
+    let ts = rec_string(root, "timestamp")
+    if ts.len() != 20 { return false }
+    let .Some(instant) = (try std.time.parse_rfc3339(ts)).ok() else { return false }
+    if std.time.format_rfc3339(instant) != ts { return false }
+    rec_pack(rec_string(root, "provider"), rec_string(root, "system"), rec_string(root, "version"),
+        rec_string(root, "model_id"), action == "altered", assistive, uid, instant.ns, mut raw)
+}

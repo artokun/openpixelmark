@@ -1,3 +1,5 @@
 * text=auto eol=lf
 *.dylib binary
 *.dll binary
+/bin/macos-arm64/opm binary
+/bin/windows-x64/opm.exe binary

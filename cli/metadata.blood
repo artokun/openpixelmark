@@ -1,0 +1,123 @@
+namespace opmcli
+
+// Keep file IO bounded even when mdat spans gigabytes. The scanner consumes
+// only box prefixes, and a canonical packet must agree byte for byte.
+priv fn scan_mp4(fd:std.os.Fd, size:u64, mut state:[u64], mut raw:[u8]) -> i32
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let chunk=std.bytes.Bytes.with_capacity(216)
+    while true {
+        let at=state[0]
+        chunk.clear()
+        if at<size && std.sys.Fs.read_at(fd,at,8,mut chunk)?!=8 { return -1 }
+        while true {
+            let status=pixelmark.mp4_step(chunk.view_of(),size,mut state)
+            if status<0 { return -1 }
+            if status==0 { break }
+            let need=status.to_u64()
+            if need<=chunk.len() || need>216 || need>size-at { return -1 }
+            let extra=need-chunk.len()
+            if std.sys.Fs.read_at(fd,at+chunk.len(),extra,mut chunk)?!=extra { return -1 }
+        }
+        if at==size { break }
+        if state[0]<=at || state[0]>size { return -1 }
+    }
+    if state[4]==0 { return 0 }
+    chunk.clear()
+    if std.sys.Fs.read_at(fd,state[4],184,mut chunk)?!=184 { return -1 }
+    let canonical:[u8;184]=[0;184]
+    if bpwire.decode(chunk.view_of(),canonical[..0],mut raw)!=1 || !valid_record(raw)
+        || bpwire.encode(raw,mut canonical)!=1 || !std.bytes.eq(chunk.view_of(),canonical) { return -1 }
+    1
+}
+
+priv fn copy_part(src:std.os.Fd, dest:std.os.Fd, start:u64, end:u64)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at=start
+    let chunk=std.bytes.Bytes.with_capacity(1048576)
+    while at<end {
+        let n=std.num.min(end-at,1048576)
+        chunk.clear()
+        if std.sys.Fs.read_at(src,at,n,mut chunk)?!=n { fail std.sys.io(.UnexpectedEof,"mp4") }
+        std.sys.Fs.write_all(dest,chunk.view_of())?
+        at+=n
+    }
+}
+
+priv fn add_box(src:std.os.Fd, size:u64, state:[u64], path:str, raw:[u8]) -> bool
+    needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let header=Vec.with_capacity<u8>(216)
+    header.push_u32_be(208)
+    header.push_bytes(b"uuid")
+    header.push_bytes(b"\x52\xe0\x78\x25\x5a\x56\x44\x8c\xa9\xdc\x75\x89\x13\x85\xc0\xf4")
+    let packet:[u8;184]=[0;184]
+    if bpwire.encode(raw,mut packet)!=1 { return false }
+    header.push_bytes(packet)
+    let front=state[5]!=0
+    let at=if front {state[5]} else {size}
+    if front && state[6]!=0 {
+        header.push_u32_be(state[6].to_u32())
+        header.push_bytes(b"free")
+    }
+    let temp=sibling(path)?
+    let dest=std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temp),.CreateNew,384)?
+    defer discard_temp(temp)
+    {
+        defer std.sys.Fs.close(move dest)?
+        copy_part(src,dest,0,at)?
+        std.sys.Fs.write_all(dest,header)?
+        if front { copy_part(src,dest,at+header.len(),size)? }
+        std.sys.Fs.sync(dest,.Ordered)?
+    }
+    let verify=std.sys.Fs.open(temp,.ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close(move verify)?
+    let info=std.sys.Fs.stat_fd(verify)?
+    let st:[u64;7]=[0;7]
+    let found:[u8;140]=[0;140]
+    if info.len!=size+(if front {0} else {208}) || scan_mp4(verify,info.len,mut st,mut found)?!=1
+        || !std.bytes.eq(found,raw) { return false }
+    link_output(temp,path)?
+    true
+}
+
+priv fn metadata_command(a:Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError } {
+    if a.len()<3 { return problem(HELP) }
+    let fd=std.sys.Fs.open(a[2],.ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close(move fd)?
+    let info=std.sys.Fs.stat_fd(fd)?
+    if !(info.kind is .File) { return problem("Expected a regular file.") }
+    let state:[u64;7]=[0;7]
+    let raw:[u8;140]=[0;140]
+    let hit=scan_mp4(fd,info.len,mut state,mut raw)?
+    if hit<0 { return problem("Invalid or unsupported MP4 layout or BP1 metadata.") }
+    if a[1]=="add" {
+        let front=a.len()==6 && a[5]=="--require-front"
+        if !front && a.len()!=5 { return problem(HELP) }
+        if hit!=0 { return problem("File already contains a BP1 record.") }
+        if front && state[5]==0 { return problem("No suitable padding before the media data.") }
+        if std.sys.Fs.exists(a[3])? { return problem("Choose a new output file.") }
+        if json_input(a[4],mut raw)?!=1 || !add_box(fd,info.len,state,a[3],raw)? {
+            return problem("Invalid BP1 record or failed metadata readback.")
+        }
+        let offset=if state[5]!=0 {state[5]} else {info.len}
+        let delta:u64=if state[5]!=0 {0} else {208}
+        let where=if state[5]!=0 {"header"} else {"tail"}
+        std.sys.Stdio.write_out("{\"placement\":\"$where\",\"offset\":$offset,\"added_bytes\":$delta}\n")?
+        return 0
+    }
+    if a[1]!="read" { return problem(HELP) }
+    let rec=if hit==1 {print_record(raw)} else {"null"}
+    let suffix=""
+    let code=0u8
+    if a.len()==5 && a[3]=="--pixels" {
+        let other:[u8;140]=[0;140]
+        let valid=json_input(a[4],mut other)?
+        if valid<0 { return problem("Invalid pixel record.") }
+        let cmp=if valid==0 {if hit==0 {"no_record"} else {"metadata_only"}}
+            else if hit==0 {"pixels_only"} else if std.bytes.eq(raw,other) {"agree"} else {"conflict"}
+        if cmp=="conflict" { code=2 }
+        suffix=",\"comparison\":\"$cmp\""
+    } else if a.len()!=3 { return problem(HELP) }
+    std.sys.Stdio.write_out("{\"metadata\":$rec,\"authenticated\":false$suffix}\n")?
+    code
+}

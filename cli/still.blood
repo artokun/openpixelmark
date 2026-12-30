@@ -1,0 +1,138 @@
+namespace opmcli
+
+priv fn tag16(d:[u8], at:u64, le:bool) -> u64 {
+    if le { d[at].to_u64() + d[at+1].to_u64()*256 }
+    else { d[at].to_u64()*256 + d[at+1].to_u64() }
+}
+
+priv fn tag32(d:[u8], at:u64, le:bool) -> u64 {
+    if le { tag16(d,at,true) + tag16(d,at+2,true)*65536 }
+    else { tag16(d,at,false)*65536 + tag16(d,at+2,false) }
+}
+
+// Only the main image's TIFF orientation matters. Ignore invalid offsets
+// instead of following pointers to thumbnails or maker-specific metadata.
+priv fn orientation(d:[u8]) -> u64 {
+    let start = if std.bytes.starts_with(d,b"Exif\x00\x00") { 6u64 } else { 0u64 }
+    if d.len()<start+8 { return 1 }
+    let le = std.bytes.eq(d[start..start+2],b"II")
+    if !le && !std.bytes.eq(d[start..start+2],b"MM") { return 1 }
+    if tag16(d,start+2,le)!=42 { return 1 }
+    let dir = start + tag32(d,start+4,le)
+    if dir+2>d.len() { return 1 }
+    for i in 0..tag16(d,dir,le) {
+        let at = dir+2+12*i
+        if at+12>d.len() { break }
+        if tag16(d,at,le)==274 && tag16(d,at+2,le)==3 && tag32(d,at+4,le)==1 {
+            let n = tag16(d,at+8,le)
+            if n>=1 && n<=8 { return n }
+        }
+    }
+    1
+}
+
+// Return zero for animations. Probe bounds before interpreting any variable
+// length field. The actual raster decoder still has to validate the image.
+priv fn still_orientation(d:[u8], format:image.Format) -> u64 {
+    let rotate = 1u64
+    if format is .Jpeg {
+        let at = 2u64
+        while at+4<=d.len() && d[at]==255 {
+            at+=1
+            while at<d.len() && d[at]==255 { at+=1 }
+            if at+3>d.len() || d[at]==218 || d[at]==217 { break }
+            let end = at+1+tag16(d,at+1,false)
+            if end<at+3 || end>d.len() { break }
+            if d[at]==225 && std.bytes.starts_with(d[at+3..end],b"Exif\x00\x00") {
+                return orientation(d[at+3..end])
+            }
+            at=end
+        }
+        return 1
+    }
+    let png = format is .Png
+    let at = if png { 8u64 } else { 12u64 }
+    while at+8<=d.len() {
+        let id = if png { at+4 } else { at }
+        let typ = d[id..id+4]
+        let n = if png { tag32(d,at,false) } else { tag32(d,at+4,true) }
+        let end = at+8+n
+        if end>d.len() { break }
+        if std.bytes.eq(typ,b"acTL") || std.bytes.eq(typ,b"ANIM") || std.bytes.eq(typ,b"ANMF") { return 0 }
+        if std.bytes.eq(typ,b"eXIf") || std.bytes.eq(typ,b"EXIF") {
+            rotate=orientation(d[at+8..end])
+        }
+        if std.bytes.eq(typ,b"IEND") { break }
+        at=end+(if png {4} else {n%2})
+    }
+    rotate
+}
+
+priv fn oriented(move src:image.Image, op:u64) -> image.Image {
+    if op==1 { return move src }
+    let w=src.w.to_u64()
+    let h=src.h.to_u64()
+    let width = if op>=5 {h} else {w}
+    let height = if op>=5 {w} else {h}
+    let data=Vec.zeroed_u8(w*h*4)
+    for y in 0..h {
+        for x in 0..w {
+            let u = if op==2 || op==3 || op==7 || op==8 { w-1-x } else {x}
+            let v = if op==3 || op==4 || op==6 || op==7 { h-1-y } else {y}
+            let target = if op>=5 {u*width+v} else {v*width+u}
+            for ch in 0..4u64 { data[4*target+ch] = src.pixels[4*(y*w+x)+ch] }
+        }
+    }
+    image.Image { w:width.to_u32(), h:height.to_u32(), pixels: move data }
+}
+
+priv fn decode_still(d:[u8]) -> image.Image fails { image.Error } {
+    let caps = image.Caps { max_pixels:64000000 }
+    let h = image.inspect(d,caps)?
+    if !(h.format is .Png || h.format is .Jpeg || h.format is .Webp)
+        || h.w>65536 || h.h>65536 { fail image.Error.Unsupported }
+    let op = still_orientation(d,h.format)
+    if op==0 { fail image.Error.Unsupported }
+    let img = if h.format is .Png { image.png_decode(d,caps,.Pillow)? } else { image.decode(d,caps)? }
+    oriented(move img,op)
+}
+
+priv fn load_still(path:str) -> image.Image needs { std.sys.Fs } fails { std.sys.IoError } {
+    let input=std.sys.Fs.read_regular_bounded_nofollow(path,268435456)?
+    let .Ok(img) = try decode_still(input.view_of()) else { fail std.sys.io(.Invalid,"static PNG, JPEG or WebP") }
+    move img
+}
+
+priv fn mark_still(input:str, output:str, raw:[u8]) -> bool
+    needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    if !std.text.ends_with(std.text.ascii_lower_str(output),".png") || std.sys.Fs.exists(output)? { return false }
+    let img = load_still(input)?
+    let width = img.w.to_u64()
+    if pixelmark.embed_image(mut img.pixels,width,4,0,0,0,raw)!=1 { return false }
+    let .Ok(png) = try image.png_encode(img) else { return false }
+    let .Ok(check) = try decode_still(png) else { return false }
+    let verified: [u8;140] = [0;140]
+    if check.w!=img.w || check.h!=img.h || !std.bytes.eq(check.pixels,img.pixels)
+        || pixelmark.extract_image(check.pixels,width,4,0,0,mut verified)!=1
+        || !std.bytes.eq(verified,raw) { return false }
+    put_new(output,png)?
+    true
+}
+
+priv fn read_still(input:str, recover:bool, mut raw:[u8]) -> i32
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let img=load_still(input)?
+    let w=img.w.to_u64()
+    let h=img.h.to_u64()
+    if w>=320 && h>=320 {
+        let rc = pixelmark.extract_image(img.pixels,w,4,1,if recover {1} else {0},mut raw)
+        if rc!=0 { return rc }
+    }
+    if !recover || w*h>8000000 { return 0 }
+    if w>=320 && h>=320 {
+        let method: [i32;3] = [0;3]
+        let rc = pixelmark.retry(img.pixels,w,4,mut method,mut raw)
+        if rc!=0 { return rc }
+    }
+    transformed(img.pixels,w,4,mut raw)
+}

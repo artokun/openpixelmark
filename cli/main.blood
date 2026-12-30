@@ -1,0 +1,104 @@
+namespace opmcli
+
+priv fn problem(message:str) -> u8 needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_err_bytes("$message\n")
+    2
+}
+
+priv fn show_result(code:i32, raw:[u8]) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if code==0 {
+        std.sys.Stdio.write_out(b"null\n")?
+        return 0
+    }
+    if code!=1 || !valid_record(raw) { return problem("Could not recover a valid public BP1 record.") }
+    let text=print_record(raw)
+    std.sys.Stdio.write_out("$text\n")?
+    0
+}
+
+priv const HELP: str = "OpenPixelMark • unsigned BP1 records\n  opm embed INPUT OUTPUT.png LABELS\n  opm read INPUT [--recover]\n  opm video embed INPUT.mp4 OUTPUT.mp4 LABELS [--crf 17]\n  opm video read INPUT.mp4 [--recover]\n  opm mp4 add INPUT OUTPUT RECORD.json [--require-front]\n  opm mp4 read INPUT [--pixels RECORD.json]\nLABELS is --provider NAME --system NAME --version VERSION --model-id NAME [--action created|altered] [--assistive]\nUse --record RECORD.json instead of LABELS to reuse an existing record.\n"
+
+priv fn run_cli(a:Vec<str>) -> u8
+    needs { std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.sys.Fs }
+    fails { std.sys.IoError } {
+    if a.len()==1 && (a[0]=="--help" || a[0]=="-h") {
+        std.sys.Stdio.write_out(HELP)?
+        return 0
+    }
+    if a.len()<2 { return problem(HELP) }
+    if a[0]=="mp4" { return metadata_command(a)? }
+    let video=a[0]=="video"
+    let start=if video {1u64} else {0u64}
+    if a.len()<start+2 { return problem(HELP) }
+    let raw:[u8;140]=[0;140]
+    if a[start]=="read" {
+        let recover=a.len()==start+3 && a[start+2]=="--recover"
+        if !recover && a.len()!=start+2 { return problem(HELP) }
+        let result=if video {read_video(a[start+1],recover,mut raw)?}
+            else {read_still(a[start+1],recover,mut raw)?}
+        if result<0 && video { return problem(video_error(result)) }
+        return show_result(result,raw)?
+    }
+    if a[start]!="embed" || a.len()<start+5 { return problem(HELP) }
+    let i=start+3
+    let seen=0u64
+    let values=Vec.filled<str>(7,"")
+    let assistive=false
+    let crf=17u64
+    while i<a.len() {
+        if a[i]=="--assistive" {
+            if assistive { return problem("Duplicate flag.") }
+            assistive=true
+            i+=1
+            continue
+        }
+        if i+1>=a.len() { return problem(HELP) }
+        let slot=if a[i]=="--provider" {0u64} else if a[i]=="--system" {1u64}
+            else if a[i]=="--version" {2u64} else if a[i]=="--model-id" {3u64}
+            else if a[i]=="--action" {4u64} else if a[i]=="--record" {5u64}
+            else if a[i]=="--crf" && video {6u64} else {return problem(HELP)}
+        let flag=1u64<<slot
+        if (seen & flag)!=0 { return problem("Duplicate option.") }
+        seen=seen|flag
+        values[slot]=a[i+1].clone()
+        i+=2
+    }
+    if (seen & 64)!=0 {
+        let text=std.bytes.of_str(values[6])
+        if text.len()==0 || text.len()>2 { return problem("CRF must be 0 to 51.") }
+        crf=0
+        for digit in text {
+            if digit<48 || digit>57 { return problem("CRF must be 0 to 51.") }
+            crf=crf*10+digit.to_u64()-48
+        }
+    }
+    if (seen & 32)!=0 {
+        if (seen & 31)!=0 || assistive || json_input(values[5],mut raw)?!=1 { return problem("Use one complete record without additional labels.") }
+    } else {
+        if (seen & 15)!=15 || ((seen & 16)!=0 && values[4]!="created" && values[4]!="altered") { return problem(HELP) }
+        if !make(values[0],values[1],values[2],values[3],values[4]=="altered",assistive,mut raw) {
+            return problem("Invalid public labels or unavailable record identifier. Check the four labels and the combined 111-byte limit.")
+        }
+    }
+    if video {
+        let rc=write_video(a[start+1],a[start+2],raw,crf)?
+        if rc!=1 { return problem(video_error(rc)) }
+    } else if !mark_still(a[start+1],a[start+2],raw)? {
+        return problem("Use a fresh .png path and a still at least 320 pixels per side. No unverified output was saved.")
+    }
+    show_result(1,raw)?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Stdio, std.sys.Fs } {
+    let args=Vec.new<str>()
+    for i in 0..32u64 {
+        let .Some(value)=std.sys.Env.arg(i) else {
+            if std.sys.Env.arg_bytes(i) is .Some(_) { return problem("Expected UTF-8 arguments.") }
+            return try { run_cli(args)? } catch {
+                std.sys.IoError {kind,path} => problem("File or codec error ($kind) $path"),
+            }
+        }
+        args.push(move value)
+    }
+    problem(HELP)
+}

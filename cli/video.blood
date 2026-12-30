@@ -1,0 +1,309 @@
+namespace opmcli
+
+// Local H.264 MP4 only. The SDK handles each RGB frame in memory. FFmpeg
+// handles the container and compression. No image sequence is written to disk.
+priv const VID_BYTES: u64 = 134217728
+priv const VID_FRAMES: u64 = 1800
+priv const VID_PIXELS: u64 = 8294400
+priv const VID_TOTAL: u64 = 1000000000
+priv const VID_TIMEOUT: u64 = 180000000000
+
+pub fn video_error(code: i32) -> str {
+    if code == -1 { return "Expected a 140-byte BP1 record and an H.264 CRF from 0 to 51." }
+    if code == -2 { return "Use a regular local MP4 file up to 128 MiB. Links are unsupported." }
+    if code == -3 { return "ffprobe could not identify an H.264 video stream in the MP4." }
+    if code == -4 { return "Expected 320 to 4096 pixels per side, up to 4K UHD, 1800 frames and one billion pixels per clip." }
+    if code == -5 { return "Writing requires unrotated square pixels, even dimensions and a constant 1 to 120 fps starting at zero." }
+    if code == -6 { return "FFmpeg could not decode every frame of the video." }
+    if code == -7 { return "Could not embed and verify the supplied BP1 record in each frame." }
+    if code == -8 { return "FFmpeg failed to encode H.264 or copy the audio. Check libx264 and MP4 audio compatibility." }
+    if code == -9 { return "The encoded video did not recover the full matching BP1 record. Try a lower CRF." }
+    if code == -10 { return "Choose a new output file. Existing files are never replaced." }
+    if code == 0 { return "No consistent BP1 record found in the video." }
+    "Video processing failed."
+}
+
+@derive(Copy)
+priv struct VidInfo {
+    width: u64 = 0,
+    height: u64 = 0,
+    frames: u64 = 0,
+    num: u64 = 0,
+    den: u64 = 0,
+}
+
+priv fn vid_path(path: str) -> bool {
+    !path.is_empty() && !path.starts_with("//") && !path.starts_with("\\\\") && !path.starts_with("/\\") && !path.starts_with("\\/") && !path.contains("://")
+}
+
+
+
+priv fn vid_save(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384)?
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.write_all(fd, data)?
+}
+
+priv fn vid_copy(input: str, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !vid_path(input) { return false }
+    // Probe, decode and mux the same immutable snapshot. Never let ffmpeg
+    // interpret a caller-supplied filename as a protocol, URL or option.
+    let st = std.sys.Fs.lstat(input)?
+    if !(st.kind is .File) || st.len == 0 || st.len > VID_BYTES { return false }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(input, VID_BYTES)?
+    if bytes.len() != st.len { return false }
+    vid_save(path, bytes.view_of())?
+    true
+}
+
+priv fn vid_cleanup(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+}
+
+// Raw RGB does not carry timestamps. Check the actual presentation grid,
+// including out-of-order B frames, before rebuilding it at a constant rate.
+priv fn vid_cfr(path: str, mut info: VidInfo) -> i32 needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.argv_command(["ffprobe","-v","error","-max_alloc","134217728",
+        "-max_pixels","9437184","-protocol_whitelist","file","-f","mov","-select_streams","v:0",
+        "-read_intervals","%+#1801","-show_entries","packet=pts,duration","-of","csv=p=0","-i","file:$path"])
+    cmd.stdout = .Capture
+    cmd.stderr = .Null
+    std.sys.timeout(mut cmd,15000000000)
+    let packets = std.sys.run_bytes(cmd,131072)?
+    if !(packets.status is .Code { code: 0 }) || packets.truncated || packets.timed_out { return -5 }
+    let seen: [u8;1800] = [0;1800]
+    let n = 0u64
+    let duration = 0u64
+    let text = std.sys.decode_utf8_lossy(packets.stdout)
+    for row in text.split("\n") {
+        if row.trim().is_empty() { continue }
+        let fields = row.trim().split(",")
+        if fields.len()<2 { return -5 }
+        let pts = std.num.parse_u64(fields[0]) ?? 18446744073709551615u64
+        let ticks = std.num.parse_u64(fields[1]) ?? 0
+        if n==0 { duration=ticks }
+        if ticks==0 || ticks!=duration || pts%ticks!=0 { return -5 }
+        let pos = pts/ticks
+        if pos>=VID_FRAMES || n>=VID_FRAMES { return -4 }
+        if seen[pos]!=0 { return -5 }
+        seen[pos]=1
+        n += 1
+    }
+    if n==0 || (info.frames!=0 && n!=info.frames) { return -5 }
+    if n*info.width*info.height>VID_TOTAL { return -4 }
+    for i in 0..n { if seen[i]==0 { return -5 } }
+    info.frames=n
+    1
+}
+
+priv fn vid_probe(path: str, writing: bool, mut info: VidInfo) -> i32
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.argv_command(["ffprobe", "-v", "error", "-max_alloc", "134217728",
+        "-max_pixels", "9437184", "-protocol_whitelist", "file", "-f", "mov",
+        "-select_streams", "v:0", "-show_entries",
+        "stream=codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,sample_aspect_ratio,start_time:stream_side_data=rotation",
+        "-of", "default=nw=1", "-i", "file:$path"])
+    cmd.stdout = .Capture
+    cmd.stderr = .Null
+    std.sys.timeout(mut cmd, 15000000000)
+    let result = std.sys.run_bytes(cmd,4096)?
+    if !(result.status is .Code { code: 0 }) || result.truncated || result.timed_out { return -3 }
+    let text = std.sys.decode_utf8_lossy(result.stdout)
+    let codec = false
+    let rate = ""
+    let nominal = ""
+    for line in text.split("\n") {
+        let parts = line.trim().split("=")
+        if parts.len() != 2 { continue }
+        let key = parts[0]
+        let v = parts[1]
+        if key == "codec_name" { codec = v == "h264" }
+        if key == "width" { info.width = std.num.parse_u64(v) ?? 0 }
+        if key == "height" { info.height = std.num.parse_u64(v) ?? 0 }
+        if key == "nb_frames" { info.frames = std.num.parse_u64(v) ?? 0 }
+        if key == "avg_frame_rate" { rate = v.clone() }
+        if key == "r_frame_rate" { nominal = v.clone() }
+        if writing && ((key == "sample_aspect_ratio" && v != "N/A" && v != "1:1")
+            || (key == "rotation" && v != "0") || (key == "start_time" && v != "0.000000")) { return -5 }
+    }
+    if !codec { return -3 }
+    let w = info.width
+    let h = info.height
+    if w < 320 || h < 320 || w > 4096 || h > 4096 || w*h > VID_PIXELS
+        || info.frames > VID_FRAMES || info.frames*w*h > VID_TOTAL { return -4 }
+    if writing {
+        let fps = rate.split("/")
+        if fps.len()!=2 || nominal!=rate || w%2!=0 || h%2!=0 { return -5 }
+        info.num = std.num.parse_u64(fps[0]) ?? 0
+        info.den = std.num.parse_u64(fps[1]) ?? 0
+        if info.den==0 || info.den>1000000 || info.num<info.den || info.num>120*info.den { return -5 }
+        return vid_cfr(path,mut info)?
+    }
+    1
+}
+
+// A pipe read may end mid-frame or return the start of the following frame.
+priv struct VidBuffer {
+    pending: std.bytes.Bytes = std.bytes.Bytes.new(),
+    offset: u64 = 0,
+}
+
+priv fn vid_next(mut decoder: std.sys.IoChild, mut carry: VidBuffer, mut rgb: Vec<u8>) -> i32
+    fails { std.sys.IoError } {
+    let used = 0u64
+    while used < rgb.len() {
+        if carry.offset == carry.pending.len() {
+            carry.pending.truncate(0)
+            carry.offset = 0
+            if decoder.read_stdout_within(mut carry.pending,15000000000)? == 0 {
+                return if used==0 { 0 } else { -6 }
+            }
+        }
+        let n = std.num.min(rgb.len()-used,carry.pending.len()-carry.offset)
+        rgb.copy_from_slice(used,carry.pending.view_of(),carry.offset,n)
+        used += n
+        carry.offset += n
+    }
+    1
+}
+
+priv fn vid_decoder(path: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.argv_command(["ffmpeg", "-v", "error", "-nostdin", "-xerror",
+        "-max_alloc", "134217728", "-max_pixels", "9437184", "-protocol_whitelist", "file",
+        "-noautorotate", "-threads", "3", "-f", "mov", "-i", "file:$path", "-map", "0:v:0",
+        "-frames:v", "1801", "-fps_mode", "passthrough", "-pix_fmt", "rgb24", "-threads", "2",
+        "-f", "rawvideo", "pipe:1"])
+    std.sys.timeout(mut cmd,VID_TIMEOUT)
+    std.sys.spawn_io(cmd,std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true
+    })?
+}
+
+priv fn vid_extract(mut decoder: std.sys.IoChild, info: VidInfo, recovery: bool, mut raw: [u8], expected: u64) -> i32
+    fails { std.sys.IoError } {
+    // Six carrier accumulators, eight orientations when trying recovery.
+    let state = Vec.filled<f64>(if recovery {1+48*20826} else {1+6*1601},0.0)
+    let area = info.width*info.height
+    let rgb = Vec.zeroed_u8(area*3)
+    let carry = VidBuffer {}
+    let n = 0u64
+    loop {
+        let step = vid_next(mut decoder,mut carry,mut rgb)?
+        if step == 0 { break }
+        if step < 0 { return step }
+        n += 1
+        if n > VID_FRAMES || n*area > VID_TOTAL { return -4 }
+        let ok = pixelmark.step_frame(rgb,info.width,3,if recovery {1} else {0},mut state,mut raw)
+        if ok != 1 { return if ok==0 { -11 } else { ok } }
+    }
+    if n==0 || (expected!=0 && n!=expected) || (info.frames!=0 && n!=info.frames) { return -6 }
+    pixelmark.finish_video(if recovery {1} else {0},state,mut raw)
+}
+
+priv fn vid_read(path: str, recovery: bool, mut raw: [u8], expected: u64) -> i32
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let info = VidInfo {}
+    let rc = vid_probe(path,false,mut info)?
+    if rc!=1 { return rc }
+    let child = vid_decoder(path)?
+    let result = vid_extract(mut child,info,recovery,mut raw,expected) ?? -6
+    if result < 0 { child.abort(); return if result== -11 {0} else {result} }
+    let exit = child.close_exit()?
+    if !(exit is .Code { code: 0 }) { return -6 }
+    result
+}
+
+pub fn read_video(input: str, recovery: bool, mut raw: [u8]) -> i32
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    if raw.len()!=140 { return -1 }
+    for i in 0..140u64 { raw[i]=0 }
+    let (pid,id) = std.sys.Fs.temp_seed("opm-video")
+    let root = std.path.join(std.sys.temp_dir(),"opm-read-$pid-$id")
+    std.sys.Fs.create_dir_mode(root,448)?
+    defer vid_cleanup(root)?
+    let source = std.path.join(root,"source.mp4")
+    defer vid_cleanup(source)?
+    if !vid_copy(input,source)? { return -2 }
+    let found: [u8;140] = [0;140]
+    let result = vid_read(source,recovery,mut found,0)?
+    if result==1 { for i in 0..140u64 { raw[i]=found[i] } }
+    result
+}
+
+priv fn vid_transfer(mut decoder: std.sys.IoChild, mut encoder: std.sys.IoChild, info: VidInfo, raw: [u8]) -> i32
+    fails { std.sys.IoError } {
+    let area = info.width*info.height
+    let rgb = Vec.zeroed_u8(area*3)
+    let carry = VidBuffer {}
+    let n = 0u64
+    loop {
+        let step = vid_next(mut decoder,mut carry,mut rgb) ?? -6
+        if step == 0 { break }
+        if step < 0 { return step }
+        if n >= VID_FRAMES || (n+1)*area > VID_TOTAL { return -4 }
+        if pixelmark.embed_image(mut rgb,info.width,3,1,n,info.frames,raw) != 1 { return -7 }
+        encoder.write_all(rgb)?
+        n += 1
+    }
+    if n==0 || (info.frames!=0 && n!=info.frames) { return -6 }
+    n.to_i32()
+}
+
+priv fn vid_encode(mut decoder: std.sys.IoChild, source: str, dest: str, info: VidInfo, raw: [u8], crf: u64) -> i32
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let w = info.width
+    let h = info.height
+    let num = info.num
+    let den = info.den
+    // Stream-copy the source's audio tracks, drop chapters and unrelated
+    // metadata, and encode the marked RGB stream at the original rate.
+    let cmd = std.sys.argv_command(["ffmpeg","-v","error","-nostdin","-xerror","-n",
+        "-max_alloc","134217728","-f","rawvideo","-pixel_format","rgb24","-video_size","${w}x$h",
+        "-framerate","$num/$den","-i","pipe:0","-max_pixels","9437184","-protocol_whitelist","file",
+        "-f","mov","-i","file:$source","-map","0:v:0","-map","1:a?","-c:a","copy",
+        "-map_chapters","-1","-map_metadata","-1","-c:v","libx264","-threads","4",
+        // Match the SDK chroma carrier and explicitly signal the matrix on decode.
+        "-vf","scale=out_color_matrix=bt709:out_range=tv","-colorspace","bt709",
+        "-pix_fmt","yuv420p","-preset","medium","-crf","$crf","-fs","134217728","-f","mp4","file:$dest"])
+    std.sys.timeout(mut cmd,VID_TIMEOUT)
+    let encoder = std.sys.spawn_io(cmd,std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true
+    })?
+    let n = vid_transfer(mut decoder,mut encoder,info,raw) ?? -8
+    if n < 1 { encoder.abort(); return n }
+    let exit = encoder.close_exit()?
+    if !(exit is .Code { code: 0 }) { return -8 }
+    n
+}
+
+pub fn write_video(input: str, output: str, raw: [u8], crf: u64) -> i32
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random } fails { std.sys.IoError } {
+    if raw.len()!=140 || crf>51 { return -1 }
+    if !vid_path(output) || std.sys.Fs.exists(output)? { return -10 }
+    let (pid,id) = std.sys.Fs.temp_seed("opm-video")
+    let root = std.path.join(std.sys.temp_dir(),"opm-write-$pid-$id")
+    std.sys.Fs.create_dir_mode(root,448)?
+    defer vid_cleanup(root)?
+    let source = std.path.join(root,"source.mp4")
+    defer vid_cleanup(source)?
+    if !vid_copy(input,source)? { return -2 }
+    let info = VidInfo {}
+    let rc = vid_probe(source,true,mut info)?
+    if rc!=1 { return rc }
+    let dest = std.path.join(root,"verified.mp4")
+    defer vid_cleanup(dest)?
+    let decoder = vid_decoder(source)?
+    let n = vid_encode(mut decoder,source,dest,info,raw,crf) ?? -8
+    if n < 1 { decoder.abort(); return n }
+    let exit = decoder.close_exit()?
+    if !(exit is .Code { code: 0 }) { return -6 }
+    let st = std.sys.Fs.lstat(dest)?
+    if !(st.kind is .File) || st.len==0 || st.len>=VID_BYTES { return -8 }
+    // Never publish on a miss, a conflicting record or a partial encode.
+    let found: [u8;140] = [0;140]
+    if vid_read(dest,false,mut found,n.to_u64())? != 1 { return -9 }
+    for i in 0..140u64 { if found[i]!=raw[i] { return -9 } }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(dest,VID_BYTES)?
+    put_new(output,bytes.view_of())?
+    1
+}
