@@ -2,6 +2,10 @@
 
 The public Python SDK writes a BP1 record across decoded frames. An experimental reader and writer also tested a time-varying border. The border results below apply only to that prototype. The web checker and creator signer accept still images only.
 
+## Motion tracking experiment
+
+[Build B](video-motion.md) recovered all 32 core records and all 52 overlapping half-second cuts. One core file grew by more than 5%. All 32 missed 46 dB after decoding, and visible mottling remained on smooth areas. [Matched replays](video-motion-replay.csv) include fixed placement and the earlier writer.
+
 ## Learned video experiment
 
 The [learned writer and reader](video-learned.md) recovered 32/32 core records on the third blind run. Growth stayed below 5% on 21/32 files. None cleared 46 dB after decoding. Visible patches remain. In a [separate test of pattern timing](video-learned.md#why-changing-pixels-changes-the-file-size), changing the pattern every frame cost more than holding it steady on 14 of 16 exports.

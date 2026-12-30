@@ -8,6 +8,8 @@ Write a compact provenance record into image pixels or share one record across v
 
 ## Try it locally
 
+If an image must stay on your device, install the SDK first and run `python -m bp1 read image.png --recover` offline. It reads the OpenPixelMark record without sending the file to a server. It cannot look up a creator handle or determine whether an image is a deepfake. The [hosted checker](https://openpixelmark.com/privacy) receives the whole file, including embedded metadata.
+
 Use Python 3.10 or later and an image measuring at least 320 pixels on each side. Run these commands in a virtual environment from the repository root. Replace the example labels with accurate public information.
 
 ```sh
@@ -60,7 +62,8 @@ The [VAE Decode proposal](https://github.com/Comfy-Org/ComfyUI/pull/18739) uses 
 | Test | Outcome | Scope |
 | --- | --- | --- |
 | [Public SDK video replay](benchmarks/video.md#public-sdk) | 0/6 exact at CRF 23, 6/6 at CRF 28, 0/24 alternating-frame subsets | One synthetic clip, six records. [Run it locally](benchmarks/video_sdk.py). |
-| [Learned video prototype](benchmarks/video-learned.md) | Latest blind run recovered 32/32 core records and 52/52 half-second cuts. 0/32 core files passed every numeric check. | Two new one-second clips. Visible patches remain. [All three blind runs](benchmarks/video-learned.csv) · [Pattern timing](benchmarks/video-learned.md#why-changing-pixels-changes-the-file-size) |
+| [Motion-tracked video prototype](benchmarks/video-motion.md) | Build B recovered 32/32 core records and 52/52 half-second cuts. Growth stayed under 5% on 31/32 core files. | Two new simulated camera moves. No core file exceeded 46 dB after decoding. Faint mottling remained. [Per-file measurements](benchmarks/video-motion.csv). |
+| [Learned video prototype](benchmarks/video-learned.md) | Build C recovered 32/32 core records and 52/52 half-second cuts. 0/32 core files passed every numeric check. | Two new one-second clips. Visible patches remain. [All three blind runs](benchmarks/video-learned.csv) · [Pattern timing](benchmarks/video-learned.md#why-changing-pixels-changes-the-file-size) |
 | [Adaptive video prototype](benchmarks/video-adaptive.md) | Build B recovered 32/32 core records and all 52 half-second cuts. Only 8/32 core cases met all numeric targets. | Two one-second scenes. Visible patches remain. See [paired size and decoded quality](benchmarks/video-adaptive.csv). |
 | [20-frame video prototype](benchmarks/video-temporal.md) | 32/32 exact and 16/16 planned trims recovered. Only 1/32 core files also cleared both post-encode limits. | Two new scenes. All 52 overlapping half-second windows decoded after a second encode. Three cleared both limits. A visible patch remains. |
 | [Two-pair video prototype](benchmarks/video-pairs.md) | 32/32 exact in each of two blind rounds. 64/64 clear controls. | All eight first exports exceeded 46 dB before encoding and grew under 5%. Seven edits exceeded 5%. Trimming the first two frames lost all eight records. |
