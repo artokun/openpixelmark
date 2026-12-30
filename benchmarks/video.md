@@ -2,6 +2,10 @@
 
 The public Python SDK writes a BP1 record across decoded frames. An experimental reader and writer also tested a time-varying border. The border results below apply only to that prototype. The web checker and creator signer accept still images only.
 
+## Newer two-pair experiment
+
+A [separate prototype](video-pairs.md) recovered all 32 records in each of two blind rounds. All eight initial exports exceeded 46 dB before encoding and grew less than 5%. Seven edited files grew more than 5%, and trimming the first two frames erased every result on the eight initial exports. The public SDK results below remain unchanged.
+
 ## Public SDK
 
 One second of FFmpeg 9.1 `testsrc2`, 1280 × 720 at 24 fps, six different records. We passed RGB frames through the [public codec](https://github.com/artokun/openpixelmark/tree/c21f1bb1b665371e1427a07be0b8d9dad1e06bcf), then encoded with libx264 and YUV 4:2:0. The local reader used recovery mode. An exact result requires all eight fields.

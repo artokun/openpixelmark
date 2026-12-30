@@ -60,10 +60,11 @@ The [VAE Decode proposal](https://github.com/Comfy-Org/ComfyUI/pull/18739) uses 
 | Test | Outcome | Scope |
 | --- | --- | --- |
 | [Public SDK video replay](benchmarks/video.md#public-sdk) | 0/6 exact at CRF 23, 6/6 at CRF 28, 0/24 alternating-frame subsets | One synthetic clip, six records. [Run it locally](benchmarks/video_sdk.py). |
-| [Experimental video border](benchmarks/video.md#experimental-border) | 30/32 exact on development clips. On two new scenes, 17/32 exact plus four content IDs. | The new scenes missed 46 dB. See the [per-file results](benchmarks/video-lab.csv) for frame drops, interpolation, crops and resizing. |
+| [Two-pair video prototype](benchmarks/video-pairs.md) | 32/32 exact in each of two blind rounds. 64/64 clear controls. | All eight first exports exceeded 46 dB before encoding and grew under 5%. Seven edits exceeded 5%. Trimming the first two frames lost all eight records. |
+| [Earlier experimental video border](benchmarks/video.md#experimental-border) | 30/32 exact on development clips. On two new scenes, 17/32 exact plus four content IDs. | The new scenes missed 46 dB. See the [per-file results](benchmarks/video-lab.csv) for frame drops, interpolation, crops and resizing. |
 | [R6 image prototype](benchmarks/image-r6.md) | 44/44 masters passed six exports and two consecutive SD 1.5 VAE round trips on both RTX 4090 and 5090. Minimum 46.326 dB before reconstruction. | 14 scene families. Only 463/1,100 additional edits recovered the full record. All four crop conditions failed. |
 
-The two prototypes are research builds outside this SDK. The stronger results do not apply to the public codec, hosted checker or ComfyUI release.
+The prototypes are research builds outside this SDK. The stronger results do not apply to the public codec, hosted checker or ComfyUI release.
 
 ### Historical results
 
