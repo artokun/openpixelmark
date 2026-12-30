@@ -83,3 +83,7 @@ The tests exercise the executable at that path and the SDK libraries in `bp1/nat
 ## Redistribution notices
 
 OpenPixelMark uses the [GPL version 3](LICENSE). The CLI includes the Blood runtime and image package. The [Blood MIT notice](bin/notices/blood/LICENSE), [Unicode License V3](bin/notices/blood/UNICODE-LICENSE.txt) and full [Blood third-party notices](bin/notices/blood/THIRD-PARTY-NOTICES.md) accompany the binaries. The latter include credits for image-rs and compression routines. FFmpeg and ffprobe are separate local programs and are not bundled here.
+
+## Compatibility with ComfyUI Git installations
+
+ComfyUI-OpenPixelMark 0.1.0 and 0.1.1 fetch a fixed subset of the SDK. Keep the shared image bindings in `bp1/__init__.py` so those installations can still verify and load the native library. The 0.1.2 installer also includes `_blood.py` and `_mp4_layout.py`. Use the [current node](https://github.com/artokun/ComfyUI-OpenPixelMark) for a complete SDK source snapshot. Registry releases use their own bundled version.

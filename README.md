@@ -69,7 +69,9 @@ python -m bp1.mp4 read output.mp4
 
 ## ComfyUI image watermarking and PNG signing
 
-Install [OpenPixelMark from Comfy Registry](https://registry.comfy.org/nodes/comfyui-openpixelmark) or use the [tested node release](https://github.com/artokun/ComfyUI-OpenPixelMark/releases/tag/v0.1.1). On stock ComfyUI, connect **Watermark Image** after your last edit and before **Save Image**. The [node guide](https://github.com/artokun/ComfyUI-OpenPixelMark#readme) covers optional creator signing, which requires authorization and upload permission. The pixel record itself is unsigned.
+Install [OpenPixelMark from Comfy Registry](https://registry.comfy.org/nodes/comfyui-openpixelmark) or use the [tested 0.1.2 node release](https://github.com/artokun/ComfyUI-OpenPixelMark/releases/tag/v0.1.2). On stock ComfyUI, connect **Watermark Image** after your last edit and before **Save Image**. The [node guide](https://github.com/artokun/ComfyUI-OpenPixelMark#readme) covers optional creator signing, which requires authorization and upload permission. The pixel record itself is unsigned.
+
+[Download the three example workflows](https://github.com/artokun/ComfyUI-OpenPixelMark/tree/main/example_workflows) or [watch a generated PNG go through the AI watermark checker](https://openpixelmark.com/comfyui). For provider integrations, see the [California AI Transparency Act and SB 1000 checklist](https://openpixelmark.com/california-ai-transparency-act#providers). A successful readback cannot establish legal compliance.
 
 The [VAE Decode proposal](https://github.com/Comfy-Org/ComfyUI/pull/18739) uses the registered package for default-on local marking. Both standard and tiled decoders can opt out. The [companion Settings proposal](https://github.com/Comfy-Org/ComfyUI_frontend/pull/26210) adds a global opt-out for UI submissions. These are upstream proposals. The released standalone nodes work without either change.
 
