@@ -56,7 +56,7 @@ def library():
     for name, args in signatures.items():
         fn = getattr(lib, name)
         fn.argtypes, fn.restype = args, ct.c_int32
-    _mp4_layout.bind(lib)
+    _mp4_layout.configure_ctypes(lib)
     return lib
 
 

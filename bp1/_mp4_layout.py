@@ -16,7 +16,7 @@ _ERRORS = {
 }
 
 
-def bind(lib):
+def configure_ctypes(lib):
     lib.opm_mp4_step.argtypes = [
         ct.c_void_p, ct.c_size_t, ct.c_uint64, ct.c_void_p, ct.c_size_t,
     ]
